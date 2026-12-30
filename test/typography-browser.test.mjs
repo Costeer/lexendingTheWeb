@@ -263,7 +263,14 @@ test("typography preserves protected content and refreshes atomic inherited base
     await page.locator("#keyboard-table").evaluate((table) => table.parentElement.focus());
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowRight");
-    await page.waitForTimeout(200);
+    // Smooth scrolling can take longer than a fixed delay on a busy machine.
+    // Wait until it has moved and stopped; the assertion below reports a failure.
+    await page.waitForFunction(() => {
+      const x = document.querySelector("#keyboard-table").parentElement.scrollLeft;
+      globalThis.__stillFrames = x === globalThis.__lastTableX ? globalThis.__stillFrames + 1 : 0;
+      globalThis.__lastTableX = x;
+      return x > 5 && globalThis.__stillFrames >= 10;
+    }, null, { timeout: 5000 }).catch(() => {});
     const tableX = await page.locator("#keyboard-table").evaluate((table) => table.parentElement.scrollLeft);
     assert.ok(tableX>5,"keyboard ArrowRight scrolls enlarged table: "+JSON.stringify(await page.locator("#keyboard-table").evaluate(table=>({scroll:table.parentElement.scrollLeft,width:table.parentElement.clientWidth,extent:table.parentElement.scrollWidth,active:document.activeElement.tagName,focus:document.activeElement===table.parentElement,rect:table.getBoundingClientRect().toJSON(),style:table.parentElement.style.cssText,state:__state()}))));
     const focusedRevision = await page.evaluate(() => {
