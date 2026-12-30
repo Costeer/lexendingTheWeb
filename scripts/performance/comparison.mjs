@@ -34,9 +34,15 @@ export function summarize(values) {
   };
 }
 
-export function compareSamples(baseline, candidate) {
-  if (baseline.length < 3 || baseline.length !== candidate.length) {
-    throw new Error('Comparison requires at least three equally sized sets of measured runs');
+// Counted work comes out the same on a busy machine, unlike timings, so one run
+// per version is enough to compare it.
+const countedWork = new Set(['styleReads', 'boxReads', 'refreshes', 'heapBytes', 'domNodes', 'heapGrowthBytes', 'nodeGrowth']);
+export const pickCountedWork = sample => Object.fromEntries(
+  Object.entries(sample).filter(([metric]) => countedWork.has(metric.split('.').at(-1))));
+
+export function compareSamples(baseline, candidate, { minimumSamples = 3 } = {}) {
+  if (baseline.length < minimumSamples || baseline.length !== candidate.length) {
+    throw new Error(`Comparison requires at least ${minimumSamples} equally sized sets of measured runs`);
   }
   const keys = Object.keys(baseline[0]).sort();
   if (!keys.length) throw new Error('No performance metrics were collected');

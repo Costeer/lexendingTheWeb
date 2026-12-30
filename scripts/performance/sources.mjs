@@ -33,6 +33,7 @@ export async function runtimeSnapshot(root, revision) {
 export const harnessFiles = ['scripts/test-performance.mjs', 'scripts/performance/sources.mjs',
   'scripts/performance/runtime-resources.mjs',
   'scripts/performance/workloads.mjs', 'scripts/performance/comparison.mjs',
+  'scripts/performance/machine-load.mjs',
   'scripts/performance/responsiveness.mjs', 'test/helpers/conversation.mjs'];
 export async function harnessHashes(root, revision) {
   return Object.fromEntries(await Promise.all(harnessFiles.map(async path => [path,
