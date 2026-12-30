@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compareSamples, summarize } from '../scripts/performance/comparison.mjs';
+import { compareSamples, pickCountedWork, summarize } from '../scripts/performance/comparison.mjs';
 
 const samples = (metric, values) => values.map(value => ({ [metric]: value }));
 const compare = (metric, before, after) => compareSamples(samples(metric, before), samples(metric, after))[0];
@@ -20,6 +20,16 @@ test('deterministic work regressions fail even when elapsed time improves', () =
   const before = Array.from({ length: 3 }, () => ({ 'settings.taskMs': 200, 'settings.styleReads': 5000 }));
   const after = Array.from({ length: 3 }, () => ({ 'settings.taskMs': 100, 'settings.styleReads': 7000 }));
   assert.deepEqual(compareSamples(before, after).filter(row => row.regression).map(row => row.metric), ['settings.styleReads']);
+});
+
+test('the quick check compares counted work from one run and ignores timings', () => {
+  const run = (styleReads, taskMs, idleReads = 0) => [pickCountedWork({
+    'settings.styleReads': styleReads, 'idle.styleReads': idleReads, 'settings.taskMs': taskMs, 'startup.settledMs': taskMs
+  })];
+  const regressions = (before, after) => compareSamples(before, after, { minimumSamples: 1 }).filter(row => row.regression).map(row => row.metric);
+  assert.deepEqual(regressions(run(5000, 100), run(5000, 900)), []);
+  assert.deepEqual(regressions(run(5000, 100), run(7000, 100)), ['settings.styleReads']);
+  assert.deepEqual(regressions(run(5000, 100), run(5000, 100, 1)), ['idle.styleReads']);
 });
 
 test('idle, pause, and retention budgets apply to every sample, even against a bad baseline', () => {
@@ -64,7 +74,7 @@ test('missing, unknown, nonfinite, and insufficient measurements fail closed', (
   for (const value of [NaN, Infinity, -1, undefined, '1']) {
     assert.throws(() => compare('settings.taskMs', [1, 1, 1], [1, value, 1]), /finite, nonnegative/);
   }
-  assert.throws(() => compare('settings.taskMs', [1, 1], [1, 1]), /at least three/);
+  assert.throws(() => compare('settings.taskMs', [1, 1], [1, 1]), /at least 3/);
   assert.throws(() => compare('settings.taskMs', [1, 1, 1], [1, 1, 1, 1]), /equally sized/);
   assert.deepEqual(summarize([4, 1, 2, 3]), { median: 2.5, p95: 4, min: 1, max: 4 });
 });

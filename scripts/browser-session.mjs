@@ -10,6 +10,8 @@ export function createBrowserDriver({ browserName, browserVersion, profile, exte
   if (browserName === "chrome") {
     builder.setChromeOptions(new chrome.Options().setBrowserVersion(browserVersion).addArguments(
       "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1280,900",
+      // Displays report different scales, which changes measured border widths.
+      "--force-device-scale-factor=1",
       `--user-data-dir=${join(profile, "chrome-profile")}`, `--disable-extensions-except=${extensionDirectory}`, `--load-extension=${extensionDirectory}`
     ));
   } else {
