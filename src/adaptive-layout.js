@@ -4,7 +4,6 @@
   // Adapt only constraints that become unsafe after typography changes. No site
   // identities or author class names are involved. Every write is reversible.
   const EPSILON = 2;
-  const NO_ATTRIBUTE_MUTATION = () => null;
   const protection = globalThis.LexendProtection;
   const heading = (element) => /^H[1-6]$/.test(element.tagName) || element.getAttribute("role") === "heading";
   const control = (element) => element.matches("button,input,select,textarea,a[href],[role='button']");
@@ -59,13 +58,15 @@
     }
     return { left, right, top, bottom };
   };
+  // Every range left behind has to be updated on each later change to the page.
+  let textRange = null;
   const measureTextRects = (element) => {
     const result = [];
+    textRange ??= document.createRange();
     for (const node of element.childNodes) {
-      if (node.nodeType !== Node.TEXT_NODE || !node.textContent.trim()) continue;
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      for (const box of range.getClientRects()) if (box.width && box.height) result.push(rect(box));
+      if (node.nodeType !== Node.TEXT_NODE || !/\S/.test(node.data)) continue;
+      textRange.selectNodeContents(node);
+      for (const box of textRange.getClientRects()) if (box.width && box.height) result.push(rect(box));
     }
     return result;
   };
@@ -84,11 +85,15 @@
     }
     return result;
   };
-  const measureSnapshot = (element, allowViewportEscape, styleFor, textRects, paintStyleFor, boxFor, hasBox) => {
+  const measureSnapshot = (element, shows, styleFor, textRects, boxFor, native = null) => {
+    if (!shows(element)) return null;
     const style = styleFor(element);
-    if (!visible(element, paintStyleFor(element), allowViewportEscape, paintStyleFor, boxFor, hasBox)) return null;
     const box = boxFor(element);
     const texts = textRects(element);
+    // Another font leaves most of an element's style as it was.
+    if (native) return { ...native, box, texts, text: bounds(texts), scrollWidth: element.scrollWidth, scrollHeight: element.scrollHeight,
+      clientWidth: element.clientWidth, clientHeight: element.clientHeight, font: style.font, hangulTokens: hangulTokens(element),
+      authoredTop: undefined, authoredHeight: undefined, contentBounds: undefined };
     return {
       box, texts, text: bounds(texts), scrollWidth: element.scrollWidth, scrollHeight: element.scrollHeight,
       clientWidth: element.clientWidth, clientHeight: element.clientHeight,
@@ -104,28 +109,45 @@
       textOverflow: style.textOverflow, transform: style.transform, hangulTokens: hangulTokens(element)
     };
   };
-  const defaultTextElements = (root) => {
-    const elements = new Set();
+  const textElementsIn = (root) => {
+    const elements = new Set(), windows = new WeakMap();
+    const add = (element) => {
+      if (element && !elements.has(element) && !protection.protected(element) && !protection.rolling(element, windows)) elements.add(element);
+    };
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let node;
-    while ((node = walker.nextNode())) {
-      if (node.textContent.trim() && node.parentElement && !protection.protected(node.parentElement)) elements.add(node.parentElement);
-    }
-    root.querySelectorAll?.("input,select,textarea,button,[role='button']").forEach((element) => {
-      if (!protection.protected(element)) elements.add(element);
-    });
+    while ((node = walker.nextNode())) if (/\S/.test(node.data)) add(node.parentElement);
+    // Actions can hold an icon and a hidden accessible label. They still
+    // reserve space even with no painted direct text.
+    if (root.matches?.(actionSelector)) add(root);
+    root.querySelectorAll?.(actionSelector).forEach(add);
     return elements;
   };
+  const actionSelector = "input,select,textarea,button,[role='button'],a[href]";
+  const mediaSelector = "img,video,canvas";
+  const mediaIn = (root) => [...root.matches?.(mediaSelector) ? [root] : [], ...root.querySelectorAll?.(mediaSelector) ?? []];
+  // Reads each property at most once, and only if something asks for it.
+  class PaintStyle { constructor(css) { this.css = css; this.known = {}; } }
+  for (const name of ["display", "visibility", "opacity", "clip", "clipPath", "textIndent", "position", "left", "transform",
+    "perspective", "filter", "backdropFilter", "contain", "willChange", "overflowX", "overflowY"]) {
+    Object.defineProperty(PaintStyle.prototype, name, { get() { return this.known[name] ??= this.css[name]; } });
+  }
+  // An ellipsis splits a line of text into two boxes side by side.
+  const oneLine = ({ texts }) => texts.length > 0 && new Set(texts.map((box) => Math.round(box.top / 2))).size === 1;
   const lightText = (color) => {
     const values = color.match(/[\d.]+/g)?.map(Number);
     return values?.length >= 3 && (values[0] * 0.2126 + values[1] * 0.7152 + values[2] * 0.0722) > 180;
   };
 
-  const create = ({ withStylesDisabled = (callback) => callback(), getTextElements = defaultTextElements,
-    beginAttributeMutation = () => NO_ATTRIBUTE_MUTATION,
-    getStylePresence = (element) => element.hasAttribute("style") } = {}) => {
+  // A region limits a pass to the branches that can matter right now. Without
+  // one, everything below the given roots is measured.
+  const create = ({ withStylesDisabled = (callback) => callback() } = {}) => {
     let baseline = new Map();
     let textElements = new Set();
+    // Text in low boxes that hide part of their content by design.
+    let slotted = new Set();
+    // Where pictures can lie behind the text that is being measured.
+    let scopes = [];
     let descendants = new Map();
     let visualContainers = new WeakMap();
     let pseudoBaseline = new Map();
@@ -139,42 +161,6 @@
     const maskedScrollOffsets = new Map();
     const originalStylePresence = new Map();
     let canvas;
-    let appliedStyle;
-    const appliedProperty = (element, property, mutation) => {
-      if (mutation === null) return element.style.getPropertyValue(property);
-      appliedStyle ??= document.createElement("span").style;
-      appliedStyle.cssText = mutation.value ?? "";
-      return appliedStyle.getPropertyValue(property);
-    };
-    let region = null;
-    const regionOwns = (element) => region === null || element?.getRootNode() === region.root;
-    const requireRegionOwnership = (element) => {
-      if (!regionOwns(element)) throw new Error("Regional layout repair escaped its shadow root");
-    };
-    // Iteration stays local while geometry helpers retain their existing
-    // read-only ancestor context. In particular, a missing host baseline must
-    // not silently turn an otherwise necessary outer repair into a no-op.
-    const regionalBaseline = (entries = []) => {
-      const scope = region;
-      return new class extends Map {
-        constructor() { super(entries); }
-        get(element) {
-          if (super.has(element)) return super.get(element);
-          if (element === scope.root.host) return scope.hostBaseline;
-          if (element?.getRootNode() === scope.root) return undefined;
-          return scope.previous.baseline.get(element);
-        }
-        has(element) {
-          return super.has(element) || (element === scope.root.host && scope.hostBaseline !== null)
-            || element?.getRootNode() !== scope.root && scope.previous.baseline.has(element);
-        }
-        set(element, state) {
-          if (element === scope.root.host) { scope.hostBaseline = state; return this; }
-          requireRegionOwnership(element);
-          return super.set(element, state);
-        }
-      }();
-    };
     // Repeated repair stages read the same boxes and ancestor styles. Reuse
     // them only within this synchronous pass, and discard every measurement
     // after any write: a child can change its siblings or a :has() ancestor.
@@ -187,16 +173,21 @@
     const freshMeasurements = () => ({
       styles: new WeakMap(), pseudoStyles: new WeakMap(), paintStyles: new WeakMap(),
       snapshots: [new WeakMap(), new WeakMap()],
-      textRects: new WeakMap(), containedRects: new WeakMap(),
+      textRects: new WeakMap(), containedRects: new WeakMap(), visible: new WeakMap(),
       boxes: new WeakMap(), hasBox: new WeakMap()
     });
-    const invalidateMeasurements = () => { if (measurements) measurements = freshMeasurements(); };
+    // Until a repair is written, only the font differs from the baseline.
+    let pristine = false;
+    const invalidateMeasurements = () => {
+      pristine = false;
+      if (measurements) measurements = freshMeasurements();
+    };
     const withMeasurements = (callback) => {
       const previous = measurements;
       measurements = freshMeasurements();
       editorOwnership = new WeakMap();
-      try { return callback(); }
-      finally { measurements = previous; }
+      try { return protection.during(callback); }
+      finally { measurements = previous; textRange?.selectNodeContents(document); }
     };
     const styleFor = (element, pseudo = null) => {
       if (!measurements) return getComputedStyle(element, pseudo);
@@ -231,18 +222,24 @@
         // ComputedStyle is a live object: even cached objects repeatedly ask
         // the browser for each ancestor property. Freeze these shared paint
         // checks for this pass; every repair write discards the entire cache.
-        measurements.paintStyles.set(element, Object.fromEntries([
-          "display", "visibility", "opacity", "clip", "clipPath", "textIndent", "position", "left",
-          "transform", "perspective", "filter", "backdropFilter", "contain", "willChange", "overflowX", "overflowY"
-        ].map((name) => [name, css[name]])));
+        measurements.paintStyles.set(element, new PaintStyle(css));
       }
       return measurements.paintStyles.get(element);
     };
+    const showsAnywhere = (element) => visible(element, paintStyleFor(element), true, paintStyleFor, boxFor, hasBox);
+    const shows = (element) => {
+      const read = () => visible(element, paintStyleFor(element), false, paintStyleFor, boxFor, hasBox);
+      if (!measurements) return read();
+      if (!measurements.visible.has(element)) measurements.visible.set(element, read());
+      return measurements.visible.get(element);
+    };
     const snapshot = (element, allowViewportEscape = false) => {
       if (editorOwned(element)) return null;
-      if (!measurements) return measureSnapshot(element, allowViewportEscape, styleFor, directTextRects, paintStyleFor, boxFor, hasBox);
+      const visibility = allowViewportEscape ? showsAnywhere : shows;
+      if (!measurements) return measureSnapshot(element, visibility, styleFor, directTextRects, boxFor);
       const cache = measurements.snapshots[Number(allowViewportEscape)];
-      if (!cache.has(element)) cache.set(element, measureSnapshot(element, allowViewportEscape, styleFor, directTextRects, paintStyleFor, boxFor, hasBox));
+      if (!cache.has(element)) cache.set(element, measureSnapshot(element, visibility, styleFor, directTextRects, boxFor,
+        pristine ? baseline.get(element) : null));
       return cache.get(element);
     };
     // Authored constraints are only consumed from the retained baseline. Capture
@@ -259,26 +256,23 @@
       return state;
     };
     const write = (element, property, value, category) => {
-      requireRegionOwnership(element);
       if (editorOwned(element)) return;
       let properties = edits.get(element);
       if (!properties) {
         edits.set(element, properties = new Map());
-        originalStylePresence.set(element, getStylePresence(element));
+        originalStylePresence.set(element, element.hasAttribute("style"));
       }
       if (!properties.has(property)) properties.set(property, {
         value: element.style.getPropertyValue(property), priority: element.style.getPropertyPriority(property)
       });
       const original = properties.get(property);
-      let mutation = null;
       if (element.style.getPropertyValue(property) !== value || element.style.getPropertyPriority(property) !== "important") {
-        const finishMutation = beginAttributeMutation(element, "style");
         element.style.setProperty(property, value, "important");
         invalidateMeasurements();
-        mutation = finishMutation();
       }
-      original.applied = appliedProperty(element, property, mutation);
+      original.applied = element.style.getPropertyValue(property);
       original.appliedPriority = "important";
+      original.category = category;
       mark(element, "data-lexend-layout-repair", category);
       // Shadow ::slotted typography rules read these variables. A measured
       // label fit must update the same source while retaining reversible edits.
@@ -306,7 +300,6 @@
       write(element, property, value, "bounded-panel");
     };
     const mark = (element, name, value) => {
-      requireRegionOwnership(element);
       if (editorOwned(element)) return;
       let values = attributes.get(element);
       if (!values) attributes.set(element, values = new Map());
@@ -314,14 +307,43 @@
       const previous = element.getAttribute(name);
       const next = name === "data-lexend-layout-repair" ? [...new Set([...(previous?.split(" ") ?? []), value])].join(" ") : value;
       if (previous !== next) {
-        const finishMutation = beginAttributeMutation(element, name);
         element.setAttribute(name, next);
         invalidateMeasurements();
-        finishMutation();
       }
       values.get(name).applied = next;
     };
-    const restore = ({ preserveHidden = false } = {}) => {
+    // A cloned element carries our repairs as if the page had written them.
+    // Take the authored values from the element it was copied from.
+    const releaseCopies = (branch) => {
+      const copies = [...branch.querySelectorAll("[data-lexend-layout-repair]")];
+      if (branch.matches("[data-lexend-layout-repair]")) copies.push(branch);
+      for (const copy of copies) {
+        if (attributes.has(copy)) continue;
+        const category = copy.getAttribute("data-lexend-layout-repair");
+        for (const [source, properties] of edits) {
+          if (attributes.get(source)?.get("data-lexend-layout-repair")?.applied !== category
+              || [...properties].some(([name, { applied }]) => copy.style.getPropertyValue(name) !== applied)) continue;
+          for (const [name, { value, priority }] of properties) {
+            if (value) copy.style.setProperty(name, value, priority);
+            else copy.style.removeProperty(name);
+          }
+          if (!copy.getAttribute("style") && !originalStylePresence.get(source)) copy.removeAttribute("style");
+          for (const [name, { value }] of attributes.get(source)) {
+            if (value === null) copy.removeAttribute(name);
+            else copy.setAttribute(name, value);
+          }
+          break;
+        }
+      }
+      return copies;
+    };
+    const restoreProperty = (element, property, original) => {
+      // The site may have changed its inline style since our last pass.
+      if (element.style.getPropertyValue(property) !== original.applied || element.style.getPropertyPriority(property) !== original.appliedPriority) return;
+      if (original.value) element.style.setProperty(property, original.value, original.priority);
+      else element.style.removeProperty(property);
+    };
+    const restore = ({ preserveHidden = false, region = null } = {}) => {
       invalidateMeasurements();
       // visibility:hidden still occupies layout space. Responsive navigation
       // measures that space to decide which links belong in its overflow menu.
@@ -329,85 +351,83 @@
       // measurement and makes the site alternate between two layouts forever.
       const retained = new Set();
       if (preserveHidden) for (const element of edits.keys()) {
-        if (!regionOwns(element)) continue;
         if (element.isConnected && getComputedStyle(element).visibility === "hidden"
             && element.getClientRects().length) retained.add(element);
       }
+      // Repairs outside the region stay as they are until it reaches them.
+      if (region) for (const element of new Set([...edits.keys(), ...attributes.keys()])) {
+        if (element.isConnected && !region.contains(element) && !region.around.has(element) && element.getClientRects().length) retained.add(element);
+      }
       for (const [element, offset] of maskedScrollOffsets) {
-        if (!regionOwns(element)) continue;
         const owned = edits.get(element)?.get("overflow-x");
         if (owned && element.style.getPropertyValue("overflow-x") === owned.applied) element.scrollLeft = offset;
         maskedScrollOffsets.delete(element);
       }
-      for (const [element, properties] of edits) {
-        if (!regionOwns(element) || retained.has(element)) continue;
-        const restoreProperty = (property, original) => {
-          // The site may have changed its inline style since our last pass.
-          if (element.style.getPropertyValue(property) !== original.applied || element.style.getPropertyPriority(property) !== original.appliedPriority) return;
-          const finishMutation = beginAttributeMutation(element, "style");
-          if (original.value) element.style.setProperty(property, original.value, original.priority);
-          else element.style.removeProperty(property);
-          finishMutation();
-        };
-        const transitions = [...properties].filter(([property]) => property.startsWith("transition-"));
-        for (const [property, original] of properties) if (!property.startsWith("transition-")) restoreProperty(property, original);
-        // The owned zero-duration constraints remain active until restored
-        // geometry has resolved. Releasing `all` first would animate our old
-        // repair back toward the author height and contaminate a recapture.
-        if (transitions.length) void styleFor(element).height;
-        for (const [property, original] of transitions) restoreProperty(property, original);
-        if (!element.getAttribute("style") && !originalStylePresence.get(element)) {
-          const finishMutation = beginAttributeMutation(element, "style");
-          element.removeAttribute("style");
-          finishMutation();
-        }
-      }
-      for (const [element, values] of attributes) {
-        if (!regionOwns(element) || retained.has(element)) continue;
-        for (const [name, original] of values) {
-          if (element.getAttribute(name) !== original.applied) continue;
-          const finishMutation = beginAttributeMutation(element, name);
-          if (original.value === null) element.removeAttribute(name);
-          else element.setAttribute(name, original.value);
-          finishMutation();
-        }
-      }
-      for (const element of edits.keys()) if (regionOwns(element) && !retained.has(element)) edits.delete(element);
-      for (const element of attributes.keys()) if (regionOwns(element) && !retained.has(element)) attributes.delete(element);
-      for (const element of originalStylePresence.keys()) if (regionOwns(element) && !retained.has(element)) originalStylePresence.delete(element);
+      for (const element of new Set([...edits.keys(), ...attributes.keys()])) if (!retained.has(element)) restoreElement(element);
       for (const [table, wrapper] of tableWrappers) {
-        if (!regionOwns(table) || !regionOwns(wrapper)) continue;
         if (retained.has(wrapper)) continue;
         if (table.parentNode === wrapper && wrapper.parentNode) wrapper.parentNode.insertBefore(table, wrapper);
         if (!wrapper.childNodes.length) wrapper.remove();
         tableWrappers.delete(table);
       }
     };
+    const restoreElement = (element) => {
+      const properties = edits.get(element);
+      if (properties) {
+        const transitions = [...properties].filter(([property]) => property.startsWith("transition-"));
+        for (const [property, original] of properties) if (!property.startsWith("transition-")) restoreProperty(element, property, original);
+        // The owned zero-duration constraints remain active until restored
+        // geometry has resolved. Releasing `all` first would animate our old
+        // repair back toward the author height and contaminate a recapture.
+        if (transitions.length) void styleFor(element).height;
+        for (const [property, original] of transitions) restoreProperty(element, property, original);
+        if (!element.getAttribute("style") && !originalStylePresence.get(element)) {
+          element.removeAttribute("style");
+        }
+      }
+      for (const [name, original] of attributes.get(element) ?? []) {
+        if (element.getAttribute(name) !== original.applied) continue;
+        if (original.value === null) element.removeAttribute(name);
+        else element.setAttribute(name, original.value);
+      }
+      edits.delete(element);
+      attributes.delete(element);
+      originalStylePresence.delete(element);
+    };
+    // A branch is about to be converted again, from the page's own styles.
+    const release = (branch) => {
+      if (!edits.size && !attributes.size) return [];
+      const wrappers = new Set(tableWrappers.values());
+      const released = [...new Set([...edits.keys(), ...attributes.keys()])].filter((element) => branch.contains(element) && !wrappers.has(element));
+      invalidateMeasurements();
+      released.forEach(restoreElement);
+      return released;
+    };
     const dispose = () => {
-      if (region) throw new Error("Cannot dispose layout during a regional repair");
       restore();
       baseline.clear(); textElements.clear(); descendants.clear();
       visualContainers = new WeakMap(); pseudoBaseline.clear(); maskedTickers.clear();
       panelReservations.clear(); viewportScrollOwners.clear(); frameQualification = null;
       measurements = null; editorOwnership = new WeakMap(); canvas = null;
+      forget();
     };
     const captureBaseline = (roots = [document.documentElement], options) => {
-      const sources = roots instanceof Set || Array.isArray(roots) ? roots : [roots];
-      if (region && (sources.length !== undefined ? sources.length !== 1 || sources[0] !== region.root
-        : sources.size !== 1 || !sources.has(region.root))) throw new Error("Regional capture requires its exact shadow root");
+      const region = options?.region ?? null;
+      if (region) for (const [table, wrapper] of tableWrappers) if (region.branches.has(wrapper) && table.parentNode === wrapper) {
+        // Restoring removes our wrapper, but not the table that it holds.
+        region.branches = new Set([...region.branches].map((branch) => branch === wrapper ? table : branch));
+      }
+      const sources = region ? [...region.branches, ...region.nested] : roots instanceof Set || Array.isArray(roots) ? roots : [roots];
+      scopes = region?.everything ?? sources;
       restore(options);
-      baseline = region ? regionalBaseline() : new Map(); textElements = new Set(); descendants = new Map(); visualContainers = new WeakMap(); pseudoBaseline = new Map(); maskedTickers = new Map();
+      baseline = new Map(); textElements = new Set(); slotted = new Set(); descendants = new Map(); visualContainers = new WeakMap(); pseudoBaseline = new Map(); maskedTickers = new Map();
       return withStylesDisabled(() => {
         panelReservations = new Map();
         viewportScrollOwners = new Set();
         for (const root of sources) {
           if (!root) continue;
-          const candidates = new Set(getTextElements(root));
-          // Geometry-only actions can contain an icon and a hidden accessible
-          // label. They still reserve space even with no painted direct text.
-          root.querySelectorAll?.("button,[role='button'],input,select,textarea,a[href]").forEach((element) => candidates.add(element));
-          for (const element of candidates) {
-            if (!(element instanceof HTMLElement) || protection.protected(element)) continue;
+          for (const element of textElementsIn(root)) {
+            if (!(element instanceof HTMLElement)) continue;
             const state = captureSnapshot(element);
             if (!state) continue;
             textElements.add(element); baseline.set(element, state);
@@ -423,13 +443,12 @@
             // Include containing panels and siblings, even when they have no
             // direct text. Stop before document-wide reflow constraints.
             for (let depth = 0; parent && depth < 8 && parent !== document.documentElement && parent !== document.body;
-              depth++, parent = region && parent === region.root.host ? null : ancestor(parent)) {
+              depth++, parent = ancestor(parent)) {
               if (!descendants.has(parent)) descendants.set(parent, []);
               descendants.get(parent).push(element);
-              if (!baseline.has(parent) || region && parent === region.root.host) {
+              if (!baseline.has(parent)) {
                 const parentState = captureSnapshot(parent);
                 if (parentState) baseline.set(parent, parentState);
-                if (region && parent === region.root.host) continue;
                 if (parent.children.length <= 16) for (const sibling of parent.children) {
                   if (!(sibling instanceof HTMLElement || sibling instanceof SVGElement) || baseline.has(sibling)) continue;
                   const siblingState = captureSnapshot(sibling);
@@ -449,18 +468,56 @@
           }
           // Media-only branches may have no text ancestors near the flex
           // column that owns their width. Retain their measured geometry too.
-          for (const media of root.querySelectorAll?.("img,video,canvas") ?? []) {
+          for (const media of mediaIn(root)) {
             const state = captureSnapshot(media);
             if (!state || state.box.width < 40 || state.box.height < 40) continue;
             if (!baseline.has(media)) baseline.set(media, state);
             let parent = ancestor(media);
             for (let depth = 0; parent && depth < 10 && parent !== document.body && parent !== document.documentElement;
-              depth++, parent = region && parent === region.root.host ? null : ancestor(parent)) {
-              if (baseline.has(parent) && !(region && parent === region.root.host)) continue;
+              depth++, parent = ancestor(parent)) {
+              if (baseline.has(parent)) continue;
               const parentState = captureSnapshot(parent);
               if (parentState) baseline.set(parent, parentState);
             }
           }
+        }
+        // A low box can show one part at a time, like a pill sliding from a name
+        // to its counts: in the site's own font its visible lines fit, and what
+        // it hides is something else. Opening it would show all of that. Text
+        // that itself runs out of the box is cut off and still needs help.
+        for (const [slot, state] of baseline) {
+          if (!["hidden", "clip"].includes(state.overflowY) || !slot.childElementCount || !["none", ""].includes(state.lineClamp ?? "none")
+              || state.clientHeight < 8 || state.clientHeight > 64 || state.scrollHeight < state.clientHeight * 1.5) continue;
+          const items = (descendants.get(slot) ?? []).filter((item) => item !== slot && baseline.get(item).texts.length);
+          if (items.every((item) => {
+            const { text } = baseline.get(item);
+            return oneLine(baseline.get(item))
+              && text.top >= state.box.top - EPSILON && text.bottom <= state.box.bottom + EPSILON;
+          })) for (const item of items) slotted.add(item);
+        }
+        // A one-line label that ends in an ellipsis is meant to be shortened. In
+        // a button that has no room for a second line, leave it to the site.
+        // The same goes for text clamped to one line that is already cut in the
+        // site's own font: opening it would stack a name in slivers.
+        for (const item of textElements) {
+          let clamp = item;
+          for (let depth = 0; clamp && depth < 3 && baseline.get(clamp)?.lineClamp !== "1"; depth++) clamp = ancestor(clamp);
+          const cut = baseline.get(clamp);
+          if (cut?.lineClamp === "1" && ["hidden", "clip"].includes(cut.overflowY) && cut.scrollHeight > cut.clientHeight + EPSILON) { slotted.add(item); continue; }
+          if (!oneLine(baseline.get(item))) continue;
+          let shortened = false;
+          for (let current = item, depth = 0; current && depth < 8; current = ancestor(current), depth++) {
+            const state = baseline.get(current);
+            if (!state || state.whiteSpace !== "nowrap") break;
+            shortened ||= state.textOverflow === "ellipsis" && ["hidden", "clip"].includes(state.overflowX);
+            if (!control(current)) continue;
+            if (shortened && current !== item && state.box.height < state.fontSize * 3) slotted.add(item);
+            break;
+          }
+        }
+        if (slotted.size) {
+          for (const item of slotted) textElements.delete(item);
+          for (const [container, items] of descendants) if (items.some((item) => slotted.has(item))) descendants.set(container, items.filter((item) => !slotted.has(item)));
         }
         // A native viewport shell distributes its remaining height to nested
         // scrollers. Turning that shell into auto height removes their scroll
@@ -468,7 +525,9 @@
         for (const [element, state] of baseline) {
           if (Math.abs(state.box.top) > EPSILON || Math.abs(state.box.bottom - innerHeight) > EPSILON
               || state.box.width < innerWidth * 0.8 || ["auto", "scroll"].includes(state.overflowY)) continue;
-          if ([...element.querySelectorAll("*")].some((child) => {
+          const inside = region ? [...baseline.keys(), ...region.around].filter((child) => child !== element && element.contains(child)) : element.querySelectorAll("*");
+          if ([...inside].some((child) => {
+            if (child.nodeType !== 1 || child.scrollHeight <= child.clientHeight + EPSILON) return false;
             const css = styleFor(child), box = boxFor(child);
             return ["auto", "scroll"].includes(css.overflowY) && child.clientHeight > 0
               && child.scrollHeight > child.clientHeight + EPSILON && box.top >= state.box.top - EPSILON
@@ -518,9 +577,111 @@
           }
           state.contentBounds = bounds(containedRects(element, true));
         }
-        if (region?.hostBaseline) region.hostBaseline.contentBounds = bounds(containedRects(region.root.host, true));
-      });
+      }, region);
     };
+    // What a pass bases its decisions on, branch by branch, relative to where
+    // the branch is. While a branch still matches what the last pass left
+    // behind, measuring it again would change nothing, wherever it moved.
+    let traces = new WeakMap();
+    let aroundPaint = null;
+    // Baselines of every branch that is still settled, for changes of colour.
+    let known = new WeakMap();
+    const trace = (branch, scopes, others, previous = null) => {
+      const shape = [], paint = [], origin = boxFor(branch);
+      const add = (value) => previous === null || previous.shape[shape.length] === value ? shape.push(value) : 0;
+      const place = (box) => [box.left - origin.left, box.right - origin.left, box.top - origin.top, box.bottom - origin.top].map((value) => Math.round(value * 4)).join();
+      if (!add(`${Math.round(origin.left * 4)},${Math.round(origin.width * 4)}`)) return null;
+      for (const scope of scopes) {
+        for (const element of mediaIn(scope)) if (!add(element) || !add(place(boxFor(element))) || !add(shows(element))) return null;
+        for (const element of textElementsIn(scope)) {
+          const text = bounds(directTextRects(element));
+          // Hidden text is not measured, and can appear without moving anything.
+          if (!add(element) || !add(text && place(text)) || !add(shows(element))) return null;
+          paint.push(styleFor(element).color);
+          if (element.localName === "input" && !add(element.placeholder || (element.value === element.defaultValue ? element.value : ""))) return null;
+          if (control(element)) for (const pseudo of ["::before", "::after"]) {
+            const css = styleFor(element, pseudo);
+            if (css.content !== "none" && !add(`${css.content};${css.width};${css.left};${css.visibility}`)) return null;
+          }
+        }
+      }
+      for (const element of others) {
+        if (!element.isConnected) return null;
+        const css = styleFor(element);
+        if (!add(element) || !add(place(boxFor(element))) || !add(`${element.scrollWidth},${element.scrollHeight},${element.childElementCount}`)
+            || !add(`${css.opacity};${css.visibility};${css.position};${css.overflowX};${css.overflowY}`)) return null;
+        paint.push(`${css.backgroundColor};${css.backgroundImage}`);
+      }
+      if (previous && previous.shape.length !== shape.length) return null;
+      return { shape, others, paint: paint.join() };
+    };
+    const scopesByBranch = (region) => {
+      const scopes = new Map([...region.branches].map((branch) => [branch, [branch]]));
+      for (const root of region.nested) scopes.get(region.owner(root.host))?.push(root);
+      return scopes;
+    };
+    const paintAround = (region) => [...region.around].map((element) => {
+      const css = styleFor(element);
+      return `${css.backgroundColor};${css.backgroundImage};${css.opacity};${css.filter}`;
+    }).join();
+    const remember = (region) => {
+      const others = new Map([...region.branches].map((branch) => [branch, []]));
+      for (const [element, state] of baseline) {
+        known.set(element, state);
+        others.get(region.owner(element))?.push(element);
+      }
+      for (const [branch, scopes] of scopesByBranch(region)) traces.set(branch, trace(branch, scopes, others.get(branch)));
+    };
+    // Which branches need another look, and whether colours changed.
+    const compare = (region) => withMeasurements(() => {
+      const changed = new Set();
+      const around = paintAround(region), before = aroundPaint;
+      let repainted = false;
+      aroundPaint = around;
+      for (const [branch, scopes] of scopesByBranch(region)) {
+        const previous = traces.get(branch), current = previous ? trace(branch, scopes, previous.others, previous) : null;
+        if (!current) changed.add(branch);
+        else if (around !== before || current.paint !== previous.paint) { repainted = true; previous.paint = current.paint; }
+      }
+      return { changed, repainted };
+    });
+    const forget = () => { scopes = []; traces = new WeakMap(); known = new WeakMap(); aroundPaint = null; };
+    // Whether one of our edits outside the changed branches depends on them.
+    const entangled = (region) => [...region.around].some((element) => edits.has(element))
+      || [...region.branches].some((branch) => styleFor(branch).position === "absolute" && (ancestor(branch)?.children.length ?? 0) <= 16);
+    // New colours leave every size as it was: only contrast is looked at again.
+    const paintCategories = ["overlay-contrast", "solid-text-contrast"];
+    const repaint = (region) => withMeasurements(() => {
+      for (const [element, properties] of edits) {
+        const painted = [...properties].filter(([, { category }]) => paintCategories.includes(category));
+        if (!painted.length || !region.contains(element)) continue;
+        for (const [property, original] of painted) { restoreProperty(element, property, original); properties.delete(property); }
+        const mark = attributes.get(element)?.get("data-lexend-layout-repair");
+        const left = (mark?.applied ?? "").split(" ").filter((category) => category && !paintCategories.includes(category)).join(" ");
+        if (mark && element.getAttribute("data-lexend-layout-repair") === mark.applied) {
+          if (left) { element.setAttribute("data-lexend-layout-repair", left); mark.applied = left; }
+          else { element.removeAttribute("data-lexend-layout-repair"); attributes.get(element).delete("data-lexend-layout-repair"); }
+        }
+        if (!properties.size) {
+          if (!element.getAttribute("style") && !originalStylePresence.get(element)) element.removeAttribute("style");
+          edits.delete(element);
+          originalStylePresence.delete(element);
+        }
+      }
+      invalidateMeasurements();
+      baseline = new Map();
+      textElements = new Set();
+      slotted = new Set();
+      scopes = region.everything;
+      for (const scope of scopes) for (const element of textElementsIn(scope)) {
+        if (known.has(element)) { baseline.set(element, known.get(element)); textElements.add(element); }
+      }
+      repairOverlays();
+      repairSolidContrast();
+      const colours = compare(region);
+      // Our own corrections are not a change to react to.
+      return colours.changed.size === 0;
+    });
     const pseudoBox = (element, name) => {
       const css = styleFor(element, `::${name}`);
       if (css.position !== "absolute" || css.transform !== "none" || !css.content
@@ -1073,7 +1234,7 @@
       for (const [parent, before] of baseline) {
         if (parent.children.length < 2 || parent.children.length > 16) continue;
         const children = [...parent.children].filter((child) => baseline.has(child)
-          && baseline.get(child).position !== "fixed" && visible(child, paintStyleFor(child), false, paintStyleFor, boxFor, hasBox)
+          && baseline.get(child).position !== "fixed" && shows(child)
           // Full-cover empty artwork is an overlay, not a flow column. Its
           // intentional overlap cannot wrap a viewport's sidebar/content row.
           && !(baseline.get(child).position === "absolute" && !containedText(child).length
@@ -1416,6 +1577,27 @@
       }
     };
     const repairOverlays = () => {
+      // The surfaces that show a picture directly or through plain wrappers.
+      let pictures = null;
+      const picturesIn = (parent) => {
+        if (!pictures) {
+          pictures = new Map();
+          const show = (surface, image) => {
+            if (!surface) return;
+            if (!pictures.has(surface)) pictures.set(surface, []);
+            pictures.get(surface).push(image);
+          };
+          for (const scope of scopes) for (const image of mediaIn(scope)) {
+            if (image.localName === "canvas") continue;
+            let owner = image.parentElement;
+            show(owner, image);
+            if (image.localName !== "img") continue;
+            if (owner?.localName === "picture") show(owner = owner.parentElement, image);
+            for (let depth = 0; depth < 2 && owner?.localName === "div"; depth++) show(owner = owner.parentElement, image);
+          }
+        }
+        return pictures.get(parent) ?? [];
+      };
       for (const element of textElements) {
         const before = baseline.get(element);
         const now = snapshot(element);
@@ -1426,8 +1608,7 @@
         let parent = ancestor(element), imageContainer = null;
         for (let depth = 0; parent && depth < 6; depth++, parent = ancestor(parent)) {
           const style = styleFor(parent);
-          const images = [...parent.querySelectorAll(":scope > img,:scope > video,:scope > picture > img,:scope > div > img,:scope > div > picture > img,:scope > div > div > img,:scope > div > div > picture > img")];
-          const hasImage = /url\(/.test(style.backgroundImage) || images.some((image) => intersection(boxFor(image), boxFor(element)) > 0);
+          const hasImage = /url\(/.test(style.backgroundImage) || picturesIn(parent).some((image) => intersection(boxFor(image), boxFor(element)) > 0);
           if (hasImage) { imageContainer = parent; break; }
         }
         if (!imageContainer) continue;
@@ -1453,7 +1634,27 @@
         if (["none", "normal"].includes(css.content) || css.display === "none" || css.visibility === "hidden" || Number(css.opacity) === 0) return false;
         return css.backgroundImage !== "none" || (rgb(css.backgroundColor)?.alpha ?? 0) > 0;
       });
-      for (const element of textElements) {
+      // Text shares its ancestors, and correcting a colour changes none of this.
+      const remember = (read) => {
+        const known = new Map();
+        return (element) => {
+          if (!known.has(element)) known.set(element, read(element));
+          return known.get(element);
+        };
+      };
+      const faded = remember((element) => {
+        const css = styleFor(element);
+        return Number(css.opacity) < 1 || css.filter !== "none" || css.mixBlendMode !== "normal" || pseudoPaint(element);
+      });
+      const fill = remember((element) => {
+        const css = styleFor(element);
+        return css.backgroundImage !== "none" || css.backdropFilter && css.backdropFilter !== "none" ? null : rgb(css.backgroundColor);
+      });
+      const mediaBoxes = remember((element) => {
+        const media = element.querySelectorAll("img,video,canvas,svg");
+        return media.length > 128 ? null : [...media].map((item) => rect(readBox(item)));
+      });
+      for (const element of [...textElements, ...slotted]) {
         if (!/\p{L}|\p{N}/u.test([...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join(""))
             || element.closest(":disabled,[aria-disabled='true'],[inert]")) continue;
         const now = snapshot(element);
@@ -1461,15 +1662,10 @@
         if (!now?.text || !foreground || foreground.alpha !== 1) continue;
         let background = null, safe = true;
         for (let current = element, depth = 0; current && depth < 24; current = ancestor(current), depth++) {
-          const css = styleFor(current);
-          if (Number(css.opacity) < 1 || css.filter !== "none" || css.mixBlendMode !== "normal"
-              || css.backgroundImage !== "none" || (css.backdropFilter && css.backdropFilter !== "none")) { safe = false; break; }
-          if (pseudoPaint(current)) { safe = false; break; }
-          const color = rgb(css.backgroundColor);
+          const color = faded(current) ? null : fill(current);
           if (!color || (color.alpha > 0 && color.alpha < 1)) { safe = false; break; }
           if (color.alpha === 1) {
-            const media = current.querySelectorAll("img,video,canvas,svg");
-            if (media.length > 128 || [...media].some((item) => intersection(boxFor(item), now.text) > 0)) safe = false;
+            if (mediaBoxes(current)?.some((box) => intersection(box, now.text) > 0) !== false) safe = false;
             background = color; break;
           }
         }
@@ -1481,8 +1677,7 @@
         // their authored colors; their effective background is not established.
         if (contrast >= 2) continue;
         for (let current = ancestor(element); current; current = ancestor(current)) {
-          const css = styleFor(current);
-          if (Number(css.opacity) < 1 || css.filter !== "none" || css.mixBlendMode !== "normal" || pseudoPaint(current)) { safe = false; break; }
+          if (faded(current)) { safe = false; break; }
         }
         if (safe) write(element, "color", surface > 0.179 ? "rgb(0, 0, 0)" : "rgb(255, 255, 255)", "solid-text-contrast");
       }
@@ -1505,6 +1700,7 @@
     };
     const repairBorderBackdrops = () => {
       for (const [backdrop, before] of baseline) {
+        if (before.position !== "absolute") continue;
         const outline = backdrop.querySelector(":scope > svg[fill='none']");
         const viewBox = outline?.viewBox?.baseVal;
         const frame = outline && [...outline.querySelectorAll("path[stroke],rect[stroke]")].find((path) => {
@@ -1663,84 +1859,22 @@
       if (requiredHeight > limit) return null;
       return { baselineHeight: frameQualification.baselineHeight, requiredHeight, viewportHeight };
     };
-    const canRefreshRegion = (root) => {
-      if (region || measurements || !(root instanceof ShadowRoot) || !root.host.isConnected
-          || !baseline.has(root.host) || ![...textElements].some((element) => element.getRootNode() === root)) return false;
-      // A local pass cannot replace an outer ownership group. Its host and
-      // ancestors must retain their authored constraints and typography.
-      for (let element = root.host; element; element = ancestor(element)) {
-        if (edits.has(element) || attributes.has(element) || originalStylePresence.has(element)
-            || maskedScrollOffsets.has(element) || tableWrappers.has(element)
-            || [...tableWrappers.values()].includes(element)) return false;
-      }
-      return true;
-    };
-    const withRegion = (root, callback) => {
-      if (!canRefreshRegion(root)) throw new Error("Shadow root is not eligible for regional layout ownership");
-      const previous = { baseline, textElements, descendants, pseudoBaseline, maskedTickers,
-        panelReservations, viewportScrollOwners, frameQualification };
-      const owns = (element) => element?.getRootNode() === root;
-      const localMap = (map) => new Map([...map].filter(([element]) => owns(element)));
-      const localSet = (set) => new Set([...set].filter(owns));
-      const mergeMap = (target, updated) => {
-        for (const element of target.keys()) if (owns(element)) target.delete(element);
-        for (const [element, value] of updated) if (owns(element)) target.set(element, value);
-        return target;
-      };
-      const mergeSet = (target, updated) => {
-        for (const element of target) if (owns(element)) target.delete(element);
-        for (const element of updated) target.add(element);
-        return target;
-      };
-      region = { root, previous, hostBaseline: previous.baseline.get(root.host) };
-      baseline = regionalBaseline([...previous.baseline].filter(([element]) => owns(element)));
-      textElements = localSet(previous.textElements);
-      descendants = localMap(previous.descendants);
-      descendants.set(root.host, [...textElements]);
-      pseudoBaseline = localMap(previous.pseudoBaseline);
-      maskedTickers = localMap(previous.maskedTickers);
-      panelReservations = localMap(previous.panelReservations);
-      viewportScrollOwners = localSet(previous.viewportScrollOwners);
-      visualContainers = new WeakMap();
-      try { return callback(); }
-      finally {
-        // Central write ownership stays global throughout the transaction.
-        // Merge even an interrupted recapture so the immediate full fallback
-        // can restore every partial edit, without losing unrelated groups.
-        baseline = mergeMap(previous.baseline, baseline);
-        textElements = mergeSet(previous.textElements, textElements);
-        descendants = mergeMap(previous.descendants, descendants);
-        pseudoBaseline = mergeMap(previous.pseudoBaseline, pseudoBaseline);
-        maskedTickers = mergeMap(previous.maskedTickers, maskedTickers);
-        panelReservations = mergeMap(previous.panelReservations, panelReservations);
-        viewportScrollOwners = mergeSet(previous.viewportScrollOwners, viewportScrollOwners);
-        frameQualification = previous.frameQualification;
-        visualContainers = new WeakMap();
-        editorOwnership = new WeakMap();
-        region = null;
-      }
-    };
-    const adoptAuthorChanges = (changes) => {
-      // A page reaction can replace an owned declaration during a local pass.
-      // Preserve its actual authored value before full fallback restores edits.
-      for (const [element, change] of changes) {
-        for (const [property, value] of change.properties) {
-          const original = edits.get(element)?.get(property);
-          if (original) { original.value = value.value; original.priority = value.priority; }
-        }
-        for (const [name, value] of change.attributes) {
-          const original = attributes.get(element)?.get(name);
-          if (original) original.value = value;
-        }
-        if (change.stylePresent !== undefined && originalStylePresence.has(element)) {
-          originalStylePresence.set(element, change.stylePresent);
-        }
-      }
-    };
-    const capture = (roots, options) => withMeasurements(() => captureBaseline(roots, options));
-    const repair = () => withMeasurements(repairLayout);
-    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, canRefreshRegion, withRegion, adoptAuthorChanges,
-      getStylePresence: (element) => originalStylePresence.get(element),
+    // How elements are painted does not depend on the font.
+    let painted = null;
+    const capture = (roots, options) => withMeasurements(() => {
+      captureBaseline(roots, options);
+      painted = measurements.paintStyles;
+    });
+    // Remembers what a region looks like afterwards, if told of one.
+    const repair = (region = null, sizes = true) => withMeasurements(() => {
+      pristine = !sizes;
+      if (pristine && painted) measurements.paintStyles = painted;
+      painted = null;
+      try { repairLayout(); }
+      finally { pristine = false; }
+      if (region) remember(region);
+    });
+    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, releaseCopies, release, compare, forget, entangled, repaint,
       refresh: (roots) => { capture(roots); repair(); } });
   };
 

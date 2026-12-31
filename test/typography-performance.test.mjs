@@ -24,7 +24,7 @@ const prepare = async (page, html, { settings = {}, beforeStart, settle = true, 
     };
     globalThis.__state = () => { let state; runtime.forEach((fn) => fn({ type: "LEXEND_GET_STATE" }, null, (value) => { state = value; })); return state; };
   }, settings);
-  for (const name of ["settings", "adaptive-controls", "adaptive-layout", "content"]) {
+  for (const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"]) {
     if (name === "content") await beforeStart?.(page);
     const path = resolve(process.env.LEXEND_TEST_SOURCE ?? ".", `src/${name}.js`);
     if (inspect && name === "content") await page.addScriptTag({ content: instrumentContent(await readFile(path, "utf8")) });
@@ -133,6 +133,7 @@ test("incoming branches get fonts before timers while preserving author families
     assert.equal(result.state.refreshRevision, result.revision, "new text does not trigger a synchronous full-page repair");
     assert.equal(result.state.pending, true);
     assert.equal(result.state.healthy, true);
+    // Resized ancestors are measured natively once, then get the same mark back.
     assert.equal(result.existingWrites, 0, "incoming text never rewrites the existing page to find its author family");
     assert.equal(result.tasks, 0);
     assert.equal(result.originalStyle, null);
@@ -164,7 +165,7 @@ test("repeated and reverted attribute assignments do not rebuild an unchanged pa
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage();
-    await prepare(page, '<!doctype html><style>body{font:16px/24px Arial}.larger{font-size:30px}</style><p class="label">Live label</p>');
+    await prepare(page, '<!doctype html><style>body{font:16px/24px Arial}.larger{font-size:30px}</style><p class="label" style="color: black;">Live label</p>');
     const before = await page.evaluate(() => __state().refreshRevision);
     const pending = await page.evaluate(async () => {
       const element = document.querySelector("p"), style = element.getAttribute("style");
@@ -228,7 +229,7 @@ test("responsive navigation measurements settle across observer deliveries inste
       nav.setAttribute("aria-hidden", "true");
       document.querySelector("main").innerHTML = "<p>New page after navigation</p>";
     });
-    await page.waitForFunction(() => !__state().pending && document.querySelector("main p").hasAttribute("data-lexend-text"));
+    await page.waitForFunction(() => !__state().pending && getComputedStyle(document.querySelector("main p")).fontFamily.includes("Lexend"));
     assert.equal(await page.evaluate(() => __state().healthy), true, "a reverted accessibility change cannot swallow a real page update");
   } finally { await browser.close(); }
 });
@@ -303,6 +304,7 @@ test("expensive refreshes leave input time during continuous text updates withou
         task.callback();
       };
       __update({ textScale: 110 });
+      while (tasks.size) { runNext(); await Promise.resolve(); }
       const initial = __state().refreshRevision;
       const main = document.querySelector("main");
       main.style.color = "red";
@@ -388,7 +390,7 @@ test("large pages reuse measurements, preserve protected branches, and rest whil
       Element.prototype.getBoundingClientRect = function () { __boxReads++; return nativeBox.call(this); };
     });
     const original = await page.evaluate(() => __protected());
-    for (const name of ["settings", "adaptive-controls", "adaptive-layout", "content"]) await page.addScriptTag({ path: resolve(`src/${name}.js`) });
+    for (const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"]) await page.addScriptTag({ path: resolve(`src/${name}.js`) });
     await page.evaluate(() => __update({ enabled: true }));
     await page.evaluate(() => document.fonts.ready);
     await page.waitForFunction(() => __state()?.healthy && !__state().pending);
@@ -397,9 +399,7 @@ test("large pages reuse measurements, preserve protected branches, and rest whil
     assert.equal(rhythm[0].size, "24px");
     assert.equal(rhythm[0].line, "33.6px");
     assert.equal(rhythm[0].spacing, "1.2px");
-    assert.equal(rhythm[1].size, "12px");
-    assert.equal(rhythm[1].line, "19.2px");
-    assert.equal(rhythm[1].spacing, "2.4px");
+    assert.deepEqual([rhythm[1].size, rhythm[1].line, rhythm[1].spacing], ["10px", "16px", "2px"], "generated text with sizes of its own keeps them");
     assert.equal(await page.locator("#native-line").evaluate((element) => getComputedStyle(element).lineHeight), "normal");
     await page.evaluate(() => {
       __styleReads = 0;
@@ -512,7 +512,7 @@ test("conversation style feedback settles across cooldowns while fonts, streamin
     assert.equal(paused.style, "font-size: 22px; color: rgb(56, 34, 12);");
     assert.equal(paused.marker, false);
     assert.equal(paused.family, "Arial");
-    assert.equal(await page.locator("#cloned-action").getAttribute("style"), "color: rgb(12, 34, 56);");
+    assert.equal((await page.locator("#cloned-action").getAttribute("style")).replace(/\s/g, ""), "color:rgb(12,34,56)");
     await page.evaluate(() => __update({ enabled: true }));
     await page.waitForFunction(() => !__state().pending);
     assert.match(await page.locator("#author-label").evaluate(e => getComputedStyle(e).fontFamily), /Lexend/);
@@ -532,14 +532,14 @@ test("streaming existing text does not repeatedly rediscover the conversation su
       globalThis.setTimeout = callback => { __tasks.set(++id, callback); return id; };
       globalThis.clearTimeout = id => __tasks.delete(id);
       const main = document.querySelector('main');
-      const before = __probe.incomingNodes;
+      const before = __probe.inspected;
       for (let i = 0; i < 100; i++) { main.firstChild.data += 'word '; await Promise.resolve(); }
-      const visited = __probe.incomingNodes - before;
+      const visited = __probe.inspected - before;
       // Replacing a text node is also an existing-font update, but a new
       // element still requires classification before the queued repair.
       main.firstChild.replaceWith(document.createTextNode('Reply completed. '));
       await Promise.resolve();
-      const replacedVisits = __probe.incomingNodes - before;
+      const replacedVisits = __probe.inspected - before;
       main.insertAdjacentHTML('beforeend', '<p id="new">New reply <code>const preserved = true;</code></p>');
       await Promise.resolve();
       const family = getComputedStyle(document.querySelector('#new')).fontFamily;
@@ -606,6 +606,6 @@ test("contested animated typography keeps native baselines across preferences an
     }
     await page.evaluate(() => __update({ enabled: false }));
     assert.equal(await page.locator('#author-label').evaluate(e => getComputedStyle(e).fontSize), '16px');
-    assert.equal(await page.locator('#author-label').getAttribute('style'), 'color: rgb(12, 34, 56);');
+    assert.equal((await page.locator('#author-label').getAttribute('style')).replace(/\s/g, ''), 'color:rgb(12,34,56)');
   } finally { await browser.close(); }
 });

@@ -151,10 +151,11 @@ async function measure(context, version, workload, injectedBlockMs) {
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
-    const asset = version.files.get(url.pathname.slice(1));
+    // The content script's relative imports resolve against this page.
+    const asset = version.files.get(url.pathname.slice(1)) ?? version.files.get(`src${url.pathname}`);
     if (url.origin !== 'http://performance.test') return route.abort();
     if (url.pathname === '/') return route.fulfill({ body: workload.html, contentType: 'text/html' });
-    if (asset) return route.fulfill({ body: asset, contentType: 'font/woff2' });
+    if (asset) return route.fulfill({ body: asset, contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'font/woff2' });
     errors.push(`Unexpected resource: ${url.pathname}`);
     await route.abort();
   });

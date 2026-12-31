@@ -73,7 +73,7 @@ const prepare = async (page, { delayed = false, html = fixture } = {}) => {
   });
   if (!delayed) await page.evaluate(() => __initialFontLoad);
   else await page.waitForFunction(() => document.fonts.status === "loading");
-  for (const name of ["settings", "adaptive-controls", "adaptive-layout", "content"]) {
+  for (const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"]) {
     await page.addScriptTag({ path: resolve(process.env.LEXEND_TEST_SOURCE ?? ".", `src/${name}.js`) });
   }
   return { requests, releaseFont };
@@ -245,7 +245,7 @@ test("ongoing author animation never paints repaired labels at their unrepaired 
         do {
           await new Promise(requestAnimationFrame);
           frames.push(geometry());
-        } while (performance.now() - started < 700);
+        } while (performance.now() - started < 1500);
       } finally { clearInterval(animation); }
       return { initial, repair, frames, ticks, refreshes: __state().refreshRevision - before };
     });

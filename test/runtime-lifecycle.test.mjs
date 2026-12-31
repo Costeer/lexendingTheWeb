@@ -31,7 +31,7 @@ const prepare = async (html, { before, inspect = false, layoutRepair = true } = 
     globalThis.__state = () => { let result; runtime.forEach((fn) => fn({ type: "LEXEND_GET_STATE" }, null, (value) => { result = value; })); return result; };
   }, layoutRepair);
   await before?.(page);
-  for (const name of ["shadow-discovery", "settings", "adaptive-controls", "adaptive-layout", "content"]) {
+  for (const name of ["shadow-discovery", "settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"]) {
     let source = await readFile(resolve(`src/${name}.js`), "utf8");
     if (inspect && name === "content") source = instrumentContent(source);
     if (inspect && name === "adaptive-layout") {
@@ -168,21 +168,23 @@ test("entering editable and multiline boundaries restores existing shadow owners
 
 
 test("class churn inside an established editor keeps the scheduled geometry fallback", async () => {
-  const page = await prepare('<!doctype html><p>Outside prose</p><div contenteditable="true"><span>Highlighted text</span></div>', { inspect: true });
+  const page = await prepare('<!doctype html><p>Outside prose</p><div contenteditable="true"><span>Highlighted text</span></div>');
   const work = await page.evaluate(async () => {
     // Hold deadlines to separate observer work from the scheduler. Neither
     // token classes nor classes on the editor boundary may run a full pass.
     globalThis.setTimeout = () => 999;
     globalThis.clearTimeout = () => {};
-    const before = __probe.calls.refresh?.count ?? 0;
+    let reads = 0;
+    const nativeStyle = getComputedStyle;
+    globalThis.getComputedStyle = (...args) => { reads++; return nativeStyle(...args); };
     for (let i = 0; i < 30; i++) {
       document.querySelector('[contenteditable] span').className = `token-${i}`;
       document.querySelector('[contenteditable]').className = `editor-${i}`;
       await new Promise((resolve) => requestAnimationFrame(resolve));
     }
-    return { passes: (__probe.calls.refresh?.count ?? 0) - before, pending: __state().pending };
+    return { reads, pending: __state().pending };
   });
-  assert.equal(work.passes, 0);
+  assert.equal(work.reads, 0);
   assert.equal(work.pending, true, "geometry retains the scheduled conservative fallback");
   await page.close();
 });
@@ -217,7 +219,7 @@ test("classified state and disclosure changes refresh authored typography and co
   const page = await prepare(`<!doctype html><style>
     body{font:20px/20px Arial}#state[data-state=large]{font-size:40px}
     details p{height:20px;width:160px;overflow:hidden;margin:0}
-  </style><p id="state">Stateful prose</p><details><summary>Open disclosure</summary><p>Long disclosure text wraps and needs more space.</p></details>`, { inspect: true });
+  </style><p id="state">Stateful prose</p><details><summary>Open disclosure</summary><p>Long disclosure text wraps and needs more space.</p></details>`);
   const original = await page.evaluate(() => __state().refreshRevision);
   await page.evaluate(() => document.querySelector("#state").dataset.state = "large");
   await page.waitForFunction((revision) => __state().refreshRevision > revision && !__state().pending, original);
@@ -251,7 +253,7 @@ test("pause disposes captured and root ownership, skips paused typography reads 
       }
     })
   });
-  const active = await page.evaluate(() => ({ roots: __collections().styledRoots, baseline: __layoutCollections().baseline }));
+  const active = await page.evaluate(() => ({ roots: __collections().roots, baseline: __layoutCollections().baseline }));
   assert.equal(active.roots, 31);
   assert.ok(active.baseline >= 30);
   await page.evaluate(() => {
@@ -281,7 +283,7 @@ test("pause disposes captured and root ownership, skips paused typography reads 
   await page.evaluate(() => __update({ enabled: true }));
   await settled(page);
   assert.match(await page.locator("#replacement").evaluate((e) => getComputedStyle(e.shadowRoot.querySelector("p")).fontFamily), /Lexend/);
-  assert.equal(await page.evaluate(() => __collections().styledRoots), 2);
+  assert.equal(await page.evaluate(() => __collections().roots), 2);
   await page.close();
 });
 
@@ -351,22 +353,37 @@ test("only the matching logical site opts into repair and equivalent global chan
   } finally { await page.close(); }
 });
 
-test("default-off repair still reclassifies CSS focus-revealed typography", async () => {
+test("visually hidden labels are converted before focus reveals them", async () => {
   const page = await prepare(`<style>
     #skip{position:absolute;clip:rect(1px,1px,1px,1px);width:40px;height:38px;overflow:hidden;font:18px/1.1 Arial}
     #skip:focus{clip:auto;width:auto;height:auto;overflow:visible}
   </style><a href="#reading" id="skip">Skip to readable content</a><p id="reading">Reading content</p>`, { layoutRepair: null });
   try {
-    assert.equal(await page.locator('#skip').evaluate(e => getComputedStyle(e).fontSize), '18px');
+    const size = () => page.locator('#skip').evaluate(e => getComputedStyle(e).fontSize);
+    assert.equal(await size(), '19.8px');
     await page.locator('#skip').focus();
-    await page.waitForFunction(() => Math.abs(parseFloat(getComputedStyle(document.querySelector('#skip')).fontSize) - 19.8) < 0.02);
-    await settled(page);
+    assert.equal(await size(), '19.8px', 'the revealed label does not change size in front of the reader');
     assert.match(await page.locator('#skip').evaluate(e => getComputedStyle(e).fontFamily), /Lexend/);
     await page.locator('#skip').evaluate(e => e.blur());
-    await page.waitForFunction(() => getComputedStyle(document.querySelector('#skip')).fontSize === '18px');
-    await settled(page);
+    assert.equal(await size(), '19.8px');
     assert.equal(await page.evaluate(() => __state().layoutRepair), false);
     assert.deepEqual(await page.evaluate(() => __layoutCalls), { capture: 0, repair: 0 });
     assert.equal(await page.locator('#skip').getAttribute('data-lexend-layout-repair'), null);
   } finally { await page.close(); }
+});
+
+test("repeated repairs leave the converted stylesheets exactly as they were", async () => {
+  const page = await prepare('<!doctype html><style>body{font:20px Arial}</style><p id="live">Reading text</p><div id="host"></div>', {
+    before: (page) => page.evaluate(() => { document.querySelector("#host").attachShadow({ mode: "open" }).innerHTML = "<p>Shadow reading text</p>"; })
+  });
+  const rules = () => page.evaluate(() => [document, document.querySelector("#host").shadowRoot].map((root) =>
+    [...root.querySelectorAll("#lexend-the-web-styles,#lexend-the-web-metrics")].map((style) => [...style.sheet.cssRules[0].cssRules].map((rule) => rule.cssText))));
+  const before = await rules();
+  assert.ok(before.flat(2).length > 0);
+  for (let i = 0; i < 4; i++) {
+    const captures = await page.evaluate((i) => { const count = __layoutCalls.capture; document.querySelector("#live").textContent = "Reading text ".repeat(i + 2); return count; }, i);
+    await page.waitForFunction((captures) => __layoutCalls.capture > captures && !__state().pending, captures);
+  }
+  assert.deepEqual(await rules(), before);
+  await page.close();
 });

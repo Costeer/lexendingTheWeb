@@ -341,7 +341,7 @@ try {
     });
     await wait("parseFloat(getComputedStyle(document.querySelector('#changing-text')).fontSize) === 20 && parseFloat(getComputedStyle(document.querySelector('#changing-text span')).fontSize) === 22", "Text becoming a wrapper must not compound child sizing");
     await script("document.querySelector('#changing-text span').firstChild.data = ' '");
-    await wait("!getComputedStyle(document.querySelector('#changing-text span')).fontFamily.includes('Lexend')", "Whitespace no longer needs a text override");
+    await wait("parseFloat(getComputedStyle(document.querySelector('#changing-text span')).fontSize) === 20", "Whitespace no longer needs a text override");
     await script("document.querySelector('#changing-text span').firstChild.data = 'Restored text'");
     await wait("parseFloat(getComputedStyle(document.querySelector('#changing-text span')).fontSize) === 22", "Character data edits restore text scaling");
   });

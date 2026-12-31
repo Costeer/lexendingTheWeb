@@ -49,7 +49,7 @@ test("repeated feed replacement and pause/resume settle within a bounded amount 
       };
       replaceFeed(0);
     });
-    for (const name of ["settings", "adaptive-controls", "adaptive-layout", "content"]) {
+    for (const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"]) {
       const path = resolve(`src/${name}.js`);
       if (name === "content") await page.addScriptTag({ content: instrumentContent(await readFile(path, "utf8")) });
       else await page.addScriptTag({ path });
@@ -75,16 +75,21 @@ test("repeated feed replacement and pause/resume settle within a bounded amount 
         code: getComputedStyle(document.querySelector("#code")).fontSize,
         duplicateStyles: [...document.querySelectorAll(".host")].some((host) => host.shadowRoot.querySelectorAll("#lexend-the-web-styles").length > 1)
       }));
-      assert(active.reads < 40000, `cycle ${iteration}: ${active.reads} style reads exceeds the work budget`);
+      assert(active.reads < 1000, `cycle ${iteration}: ${active.reads} style reads exceeds the work budget`);
       assert(active.shadowSizes.every((size) => Math.abs(size - 16 * scale / 100) < .03), `cycle ${iteration}: shadow typography must scale exactly once`);
       assert.equal(active.code, "14px");
       assert.equal(active.duplicateStyles, false);
       const retained = await page.evaluate(() => __collections());
-      assert.equal(retained.detached, 0, `cycle ${iteration}: detached typography owners`);
-      assert.equal(retained.eligibleDetached, 0, `cycle ${iteration}: detached text candidates`);
-      assert.equal(retained.detachedRoots, 0, `cycle ${iteration}: detached shadow roots`);
-      assert.equal(retained.detachedAuto, 0, `cycle ${iteration}: detached auto-content targets`);
-      assert.equal(retained.styledRoots, 21, "only the document and current 20 shadow roots remain");
+      assert.equal(retained.detachedOverrides, 0, `cycle ${iteration}: detached typography owners`);
+      assert.equal(retained.queued, 0, `cycle ${iteration}: queued elements`);
+      // Shadow roots are only referenced weakly, so collected ones disappear.
+      // One collection may not clear them all; a leak survives every one.
+      let roots = null;
+      for (let attempt = 0; attempt < 4 && roots !== 21; attempt++) {
+        await client.send("HeapProfiler.collectGarbage");
+        roots = await page.evaluate(() => __collections().roots);
+      }
+      assert.equal(roots, 21, "only the document and current 20 shadow roots remain");
       if (iteration === 2 || iteration === cycles - 1) {
         await client.send("HeapProfiler.collectGarbage");
         const heap = (await client.send("Runtime.getHeapUsage")).usedSize;

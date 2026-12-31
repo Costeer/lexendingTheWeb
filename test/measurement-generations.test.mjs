@@ -5,7 +5,7 @@ import { chromium } from "playwright";
 import { replaceExactlyOnce } from "./helpers/conversation.mjs";
 
 const source = await readFile(new URL("../src/adaptive-layout.js", import.meta.url), "utf8");
-const controls = await readFile(new URL("../src/adaptive-controls.js", import.meta.url), "utf8");
+const controls = await readFile(new URL("../src/protection.js", import.meta.url), "utf8") + await readFile(new URL("../src/adaptive-controls.js", import.meta.url), "utf8");
 const invalidation = "if (measurements) measurements = freshMeasurements();";
 const exposed = (kind = "candidate") => {
   let value = source;

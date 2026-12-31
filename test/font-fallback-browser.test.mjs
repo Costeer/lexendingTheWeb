@@ -50,7 +50,7 @@ test("bundled symbols render missing icons while site glyphs win and pause resto
       pseudo: getComputedStyle(document.getElementById("generated"), "::before").fontFamily,
       shadow: getComputedStyle(document.getElementById("host").shadowRoot.getElementById("shadow-icon")).fontFamily
     }));
-    for (const path of ["src/settings.js", "src/adaptive-controls.js", "src/adaptive-layout.js", "src/content.js"]) {
+    for (const path of ["src/settings.js", "src/protection.js", "src/adaptive-controls.js", "src/adaptive-layout.js", "src/repair.js", "src/content.js"]) {
       await page.addScriptTag({ path: resolve(path) });
     }
     assert.equal(requests.some((url) => url.endsWith("nerd-fonts-symbols.woff2")), false, "paused extension does not fetch symbols");
@@ -69,11 +69,6 @@ test("bundled symbols render missing icons while site glyphs win and pause resto
     assert.deepEqual((await fontsFor("#site")).map(({ familyName }) => familyName), ["Site Icon Test"], "original site icon wins the collision");
     assert.deepEqual((await fontsFor("#missing")).map(({ familyName }) => familyName), ["Symbols Nerd Font"], "missing icon uses the bundled font");
     assert.deepEqual((await fontsFor("#supplementary")).map(({ familyName }) => familyName), ["Symbols Nerd Font"], "supplementary private-use icons also render");
-    const { nodeId: generatedId } = await session.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#generated" });
-    const { node: generated } = await session.send("DOM.describeNode", { nodeId: generatedId });
-    const { nodeId: beforeId } = await session.send("DOM.pushNodesByBackendIdsToFrontend", { backendNodeIds: [generated.pseudoElements.find(({ pseudoType }) => pseudoType === "before").backendNodeId] }).then(({ nodeIds }) => ({ nodeId: nodeIds[0] }));
-    const generatedFonts = (await session.send("CSS.getPlatformFontsForNode", { nodeId: beforeId })).fonts.map(({ familyName }) => familyName);
-    for (const name of ["Site Icon Test", "Symbols Nerd Font"]) assert.ok(generatedFonts.includes(name), `${name} paints generated icons`);
     const { nodeId: hostId } = await session.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#host" });
     const { node: host } = await session.send("DOM.describeNode", { nodeId: hostId, depth: 1, pierce: true });
     const { nodeId: shadowId } = await session.send("DOM.querySelector", { nodeId: host.shadowRoots[0].nodeId, selector: "#shadow-icon" });
@@ -85,11 +80,11 @@ test("bundled symbols render missing icons while site glyphs win and pause resto
       missing: getComputedStyle(document.getElementById("missing")).fontFamily,
       pseudo: getComputedStyle(document.getElementById("generated"), "::before").fontFamily,
       shadow: getComputedStyle(document.getElementById("host").shadowRoot.getElementById("shadow-icon")).fontFamily,
-      code: document.getElementById("code").style.fontFamily,
-      ignored: document.getElementById("ignored").style.fontFamily
+      code: getComputedStyle(document.getElementById("code")).fontFamily,
+      ignored: getComputedStyle(document.getElementById("ignored")).fontFamily
     }));
     assert.match(families.missing, /^SiteIcons, Arial, "Lexend Nerd Symbols"$/);
-    assert.match(families.pseudo, /^SiteIcons, Arial, "Lexend Nerd Symbols"$/);
+    assert.equal(families.pseudo, originals.pseudo, "generated icons are left to the site");
     assert.match(families.shadow, /Lexend Nerd Symbols/);
     assert.doesNotMatch(families.code, /Lexend Nerd Symbols/);
     assert.doesNotMatch(families.ignored, /Lexend Nerd Symbols/);
@@ -97,11 +92,11 @@ test("bundled symbols render missing icons while site glyphs win and pause resto
 
     // Font loading and mutation refreshes must not repeatedly append families.
     await page.evaluate(() => { document.getElementById("mixed").append(" refreshed"); });
-    await page.waitForFunction(() => document.getElementById("mixed").textContent.endsWith("refreshed") && /Lexend Nerd Symbols/.test(document.getElementById("mixed").style.fontFamily));
+    await page.waitForFunction(() => document.getElementById("mixed").textContent.endsWith("refreshed") && /Lexend Nerd Symbols/.test(getComputedStyle(document.getElementById("mixed")).fontFamily));
     await page.waitForTimeout(150);
-    assert.equal(await page.locator("#mixed").evaluate((element) => element.style.fontFamily.split("Lexend Nerd Symbols").length - 1), 1);
+    assert.equal(await page.locator("#mixed").evaluate((element) => getComputedStyle(element).fontFamily.split("Lexend Nerd Symbols").length - 1), 1);
     await page.evaluate(() => __enable(false));
-    await page.waitForFunction(() => !document.getElementById("mixed").hasAttribute("data-lexend-text"));
+    await page.waitForFunction(() => !document.getElementById("mixed").hasAttribute("data-lexend"));
     const restored = await page.evaluate(() => ({
       styles: Object.fromEntries(["site", "missing", "mixed", "code", "ignored"].map((id) => [id, document.getElementById(id).getAttribute("style")])),
       pseudo: getComputedStyle(document.getElementById("generated"), "::before").fontFamily,

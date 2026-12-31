@@ -5,7 +5,7 @@ import { chromium } from "playwright";
 import { replaceExactlyOnce } from "./helpers/conversation.mjs";
 
 const layoutSource = await readFile(new URL("../src/adaptive-layout.js", import.meta.url), "utf8");
-const controlsSource = await readFile(new URL("../src/adaptive-controls.js", import.meta.url), "utf8");
+const controlsSource = await readFile(new URL("../src/protection.js", import.meta.url), "utf8") + await readFile(new URL("../src/adaptive-controls.js", import.meta.url), "utf8");
 const stalePositionSource = replaceExactlyOnce(layoutSource,
   "const position = styleFor(panel).position;", "const position = before.position;", "stale panel eligibility negative control");
 const explanation = "This explanation describes personal information, optional storage, and the choices available to visitors. Larger typography adds enough lines to displace controls that originally fit inside this viewport. Further details explain how to review optional choices before making a decision.";
