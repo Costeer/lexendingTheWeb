@@ -106,6 +106,89 @@ test("inline fonts are converted without touching the page's own declaration", (
     assert.equal(await page.evaluate(() => document.querySelectorAll("[data-lexend],[data-lexend-native]").length), 0);
   }));
 
+// Each page shows one way in which a rule's meaning can get lost.
+test("resets, fallbacks and rewritten variables end in the right font", async () => {
+  const text = '<p id="t">Text</p>', yes = [
+    ["html,body,div,p{font:inherit}", text], ["*{font-family:inherit}", text], ["p{font-family/**/:Verdana}", text],
+    [":root{--face:Georgia}p{font-family:var(--face,monospace)}", text],
+    [":root{--face:Georgia;--alias:var(--face)}.x{--face:monospace}p{font-family:var(--alias)}", text],
+    [":root{--face:monospace}p{font-family:var(--face)}", '<p id="t" style="--face:Georgia">Text</p>'],
+    ["@keyframes k{from,to{font-family:Georgia}}p{animation:k 9s infinite}", text],
+    [".a{background:url(\"data:image/svg+xml,<svg fill='rgb(0,0,0)'/>\");font-family:Georgia;--label:\"hi\"}", '<p id="t" class="a">Text</p>'],
+    [".card{.a{color:red}margin:0;.b{font-family:Georgia}@bogus{color:blue}}", '<div class="card"><p id="t" class="b">Text</p></div>']
+  ], no = [
+    ["@layer a,b;@layer a{p{font-family:monospace}}@layer b{p{font-family:revert-layer}}", text],
+    ["p{font-family:var(--face)}", '<p id="t" style="--face:monospace">Text</p>'],
+    [":root{--face:monospace}", '<p id="t" style="font-family:var(--face)">Text</p>'],
+    [".a{font-family:monospace!important}", '<p id="t" class="a" style="font-family:Georgia">Text</p>']
+  ];
+  for (const [converted, cases] of [[true, yes], [false, no]]) {
+    for (const [css, body] of cases) {
+      const page = await openPage(browser, `<!doctype html><style>${css}</style>${body}`);
+      try { assert.equal(LEXEND.test((await fonts(page, "#t"))[0]), converted, css); } finally { await page.close(); }
+    }
+  }
+});
+
+test("fonts that scripts change through rules and lists of sheets are followed", () => using(
+  '<!doctype html><style>.m{font-family:monospace}:root{--type:Georgia}p{font-family:var(--type)}</style><p id="a" class="m">A</p><p id="b">B</p><p id="c">C</p><b id="d">D</b>', {}, async (page) => {
+    await own(page, { "#a": "monospace" });
+    await page.evaluate(async () => {
+      const sheet = [...document.styleSheets].find((sheet) => !sheet.ownerNode.id);
+      [...sheet.cssRules].find((rule) => rule.selectorText === ".m").style.fontFamily = "Tahoma";
+      sheet.insertRule("#b{--type:monospace}", sheet.cssRules.length);
+      const adopted = new CSSStyleSheet();
+      adopted.replaceSync("#d{font-family:Verdana}");
+      document.adoptedStyleSheets.push(adopted);
+      // Ours can be the first sheet, where some scripts add their rules.
+      document.styleSheets[0].insertRule("#c{color:rgb(255,0,0)}", 0);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    await lexend(page, "#a", "#c", "#d");
+    await own(page, { "#b": "monospace" });
+    for (const change of [{ scope: "body" }, { enabled: false }, { enabled: true }]) {
+      await page.evaluate((change) => __update(change), change);
+      await settled(page);
+      assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector("#c")).color), "rgb(255, 0, 0)", JSON.stringify(change));
+      if (change.enabled === false) await own(page, { "#a": "Tahoma", "#b": "monospace", "#d": "Verdana" });
+    }
+  }));
+
+test("nothing is written into editors, and clones and removed elements are given back", () => using(
+  `<!doctype html><main contenteditable><span style="font-family:Georgia">a</span><i style="font-family:Tahoma!important">b</i></main>
+   <section><span style="font-family:Georgia">c</span></section><p id="t" style="font-family:Times!important">d</p>`, {}, async (page) => {
+    const html = (selector) => page.evaluate((selector) => document.querySelector(selector).outerHTML, selector);
+    await page.evaluate(async () => {
+      document.querySelector("main").insertAdjacentHTML("beforeend", '<b style="font-family:Verdana">x</b>');
+      document.querySelector("section").setAttribute("contenteditable", "");
+      const text = document.querySelector("#t"), clone = text.cloneNode(true);
+      clone.id = "clone";
+      text.after(clone);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      globalThis.__removed = text;
+      text.remove();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    assert.doesNotMatch(await html("main") + await html("section"), /lexend/i);
+    assert.equal((await fonts(page, "#clone"))[0].match(/Lexend for the Web/g)?.length, 1);
+    await page.evaluate(() => { __update({ enabled: false }); document.body.append(__removed); });
+    assert.doesNotMatch(await html("#clone") + await html("#t"), /lexend/i);
+  }));
+
+test("a page that keeps undoing our marks stays alive", () => using(
+  '<!doctype html><b id="a" style="font-family:Georgia">a</b><b id="b" style="font-family:Georgia!important">b</b>', {}, async (page) => {
+    const rounds = await page.evaluate(async () => {
+      const a = document.querySelector("#a"), b = document.querySelector("#b"), style = "font-family: Georgia !important;";
+      let rounds = 0;
+      const undo = () => { if (++rounds > 500) return; a.removeAttribute("data-lexend"); if (b.getAttribute("style") !== style) b.setAttribute("style", style); };
+      new MutationObserver(undo).observe(document.body, { subtree: true, attributes: true });
+      undo();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return rounds;
+    });
+    assert.ok(rounds < 200, `${rounds} rounds in 200 ms`);
+  }));
+
 test("text a site generates keeps its font beside converted elements", () => using(
   `<!doctype html><style>body{font:16px Arial}.a,.a::before{font-family:Georgia}.a::before{content:"x"}.b::before{content:"y";font-family:Verdana}</style>
    <p class="a">A</p><p class="b">B</p>`, {}, async (page) => {
@@ -271,4 +354,11 @@ test("a change is measured where a selector, a sibling or a script carries it", 
     await whole("has");
     await page.evaluate(() => { document.querySelector("#css").sheet.insertRule("#script{height:48px;overflow:hidden}", 0); document.querySelector("#switch").firstChild.data += "!"; });
     await whole("script");
+  }));
+
+test("what moves into view when something above it goes away is repaired", () => repairing(
+  `<!doctype html><style>body{margin:0;font:16px/24px Arial}#top{height:1900px}p{margin:0}.box{width:235px;height:48px;overflow:hidden}#tail{height:2000px}</style>
+   <div id="top"></div><div class="box"><p>${"MMMM ".repeat(8)}</p></div><div id="tail">x</div>`, async (page) => {
+    await page.evaluate(() => document.querySelector("#top").remove());
+    await page.waitForFunction(() => { const box = document.querySelector(".box"); return box.clientHeight >= box.scrollHeight; }, null, { timeout: 5000 });
   }));

@@ -72,7 +72,7 @@ test("nothing outdated stays registered when the browser refuses a rule", async 
 
 const html = "<!doctype html><style>body{font:16px Arial}h1{font-family:Georgia}</style><h1>Title</h1><p style=\"font-family:Georgia\">Text</p>";
 // The saved settings only arrive when the test says so.
-const open = async (saved, files, after = false) => {
+const open = async (saved, files, after = false, beforeScripts) => {
   const page = await browser.newPage();
   await page.route("http://early.test/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -89,6 +89,7 @@ const open = async (saved, files, after = false) => {
     };
     globalThis.__state = () => { let reply; runtime.forEach((fn) => fn({ type: "LEXEND_GET_STATE" }, {}, (value) => { reply = value; })); return reply; };
   }, saved);
+  await beforeScripts?.(page);
   const content = ["settings", "protection", "font", "rules", "content"].map((name) => `src/${name}.js`);
   for (const path of after ? [...content, ...files] : [...files, ...content]) await page.addScriptTag({ path });
   return page;
@@ -106,11 +107,12 @@ test("a registered page is converted before its settings arrive, and then left a
       const state = await page.evaluate(() => __state());
       assert.deepEqual([state.ready, state.healthy, state.pending], [false, false, true], "nothing is confirmed yet");
       const writes = await page.evaluate(async () => {
-        const observer = new MutationObserver(() => {});
+        let count = 0;
+        const observer = new MutationObserver((records) => { count += records.length; });
         observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
         __answer();
         await new Promise((resolve) => setTimeout(resolve, 50));
-        return observer.takeRecords().length;
+        return count + observer.takeRecords().length;
       });
       assert.equal(writes, 0, "confirming the settings changes nothing");
       await settled(page);
@@ -144,6 +146,29 @@ test("saved settings overrule an outdated registration", async () => {
       assert.equal((await page.evaluate(() => __state())).ready, saved !== null, name);
     } finally { await page.close(); }
   }
+});
+
+test("a paused site stays as it is when its page was still waiting for its body", async () => {
+  // Only elements can be converted here, and there are none of them yet.
+  const page = await open({ enabled: false }, ["src/early/ready.js"], false, (page) => page.evaluate(() => {
+    document.querySelector("style").append("i{font:var(--none)}");
+    globalThis.__body = document.body;
+    document.body.remove();
+    Object.defineProperty(document, "readyState", { value: "loading", configurable: true });
+    // The settings arrive before the first frame.
+    chrome.storage.sync.get = async () => ({ enabled: false });
+  }));
+  try {
+    await page.evaluate(async () => {
+      document.documentElement.append(__body);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      delete document.readyState;
+      document.dispatchEvent(new Event("DOMContentLoaded"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    assert.equal(await family(page, "h1"), "Georgia");
+    assert.equal(await family(page, "p"), "Georgia");
+  } finally { await page.close(); }
 });
 
 test("a change that overtakes the first read is not lost", async () => {
