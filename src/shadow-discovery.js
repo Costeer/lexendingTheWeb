@@ -19,7 +19,7 @@
   // where one that can hold a font was added. Everything else passes through.
   const NativeCustomEvent = CustomEvent;
   const test = RegExp.prototype.test;
-  const fonts = /font(?!-(?:size|weight|style|stretch|variant|feature|variation|optical|kerning|synthesis|smooth|display|palette)\b)|--[\w-]+\s*:|(?:^|[{;\s])all\s*:|@import/i;
+  const fonts = /font(?!-(?:size|weight|style|stretch|variant|feature|variation|optical|kerning|synthesis|smooth|display|palette)\b)|--[\w-]+\s*:|(?:^|[{;\s])all\s*:|@import|:has\(|:focus-within|\\/i;
   const announce = (target, detail) => {
     try { apply(dispatch, target, [new NativeCustomEvent("lexend-rule", { detail, bubbles: true, composed: true })]); } catch {}
   };
@@ -54,7 +54,7 @@
     else adopted();
   };
   patch(CSSStyleSheet.prototype, "insertRule", (sheet, [text], index) => { if (apply(test, fonts, [text])) inserted(sheet, index); });
-  patch(CSSStyleSheet.prototype, "addRule", (sheet, [, text]) => { if (apply(test, fonts, [text])) inserted(sheet, null); });
+  patch(CSSStyleSheet.prototype, "addRule", (sheet, [selector, text, index]) => { if (apply(test, fonts, [`${selector}{${text}}`])) inserted(sheet, index ?? sheet.cssRules.length - 1); });
   for (const prototype of [CSSGroupingRule.prototype, CSSStyleRule.prototype]) {
     patch(prototype, "insertRule", (rule, [text]) => { if (apply(test, fonts, [text])) inserted(apply(sheetOf, rule, []), null); });
   }

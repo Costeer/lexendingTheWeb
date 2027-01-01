@@ -38,8 +38,8 @@
   // Rolling counters slide strips of digits behind a window one row high. The
   // site moves a strip by whole rows, so a row that is any taller shows the
   // wrong digit, and a window that opens shows all of them.
-  const single = (element) => element.childNodes.length <= 1 && element.getElementsByTagName("*").length <= 2
-    && element.textContent.length <= 3 && element.textContent.trim().length <= 1;
+  const single = (element) => element.childNodes.length <= 1 && element.textContent.length <= 3
+    && element.textContent.trim().length <= 1 && element.getElementsByTagName("*").length <= 2;
   const strip = (element) => {
     const rows = element.children;
     if (rows.length > 100 || !single(rows[0]) || !single(rows[1]) || ![...rows].every(single)) return false;

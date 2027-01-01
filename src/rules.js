@@ -16,7 +16,7 @@
   // have to empty the two inherited variables, and what would have inherited
   // the page's font takes it from `--lexend-own`. `--lexend-kind` is empty
   // below code and icon fonts, where nothing that inherits is converted.
-  const ON = "--lexend-on", GLYPHS = "--lexend-glyphs", OWN = "--lexend-own", KIND = "--lexend-kind", UA = "--lexend-ua", OFF = "--lexend-off";
+  const ON = "--lexend-on", GLYPHS = "--lexend-glyphs", OWN = "--lexend-own", KIND = "--lexend-kind", UA = "--lexend-ua", OFF = "--lexend-off", GENERATED = "--lexend-generated";
   const LEXEND = '"Lexend for the Web"', SYMBOLS = '"Lexend Nerd Symbols"';
   const NATIVE = "data-lexend-native";
 
@@ -41,6 +41,17 @@
     }
     return [...parts, text.slice(start).trim()];
   };
+  // What variables fall back to, as pairs of a name and its fallback.
+  const fallbacksIn = (text) => {
+    const found = [];
+    for (let at = text.indexOf("var("); at >= 0; at = text.indexOf("var(", at + 4)) {
+      let end = at + 4;
+      for (let depth = 1; end < text.length && depth; end++) depth += text[end] === "(" ? 1 : text[end] === ")" ? -1 : 0;
+      const [name, ...fallback] = split(text.slice(at + 4, end - 1));
+      if (fallback.length) found.push([name, fallback.join()]);
+    }
+    return found;
+  };
   const variablesIn = (text) => text.includes("var(") ? [...text.matchAll(/var\(\s*(--[^\s,)]+)/g)].map(([, name]) => name) : [];
   // Fonts named outside variables, and in the fallbacks of variables.
   const named = (family) => family.replace(/var\(\s*--[^\s,)]+\s*,?/g, "").replace(/[()"']/g, "").trim();
@@ -58,14 +69,20 @@
   // What an element gets that takes the font around it. Inheriting the font
   // itself would bring Lexend into headings, and leave the root without one.
   const inherited = (initial) => `var(${KIND},var(${ON},)) var(${OWN},${initial}) var(${KIND},var(${GLYPHS},))`;
-  const declarationsFor = (family, initial, known) => {
+  const declarationsFor = (family, initial) => {
     const keyword = family.toLowerCase();
     if (keyword === "inherit" || keyword === "unset") return [["font-family", inherited(initial)], [OWN, "inherit"], [KIND, "inherit"]];
-    if (keyword === "revert") return [["font-family", `var(${UA},${inherited(initial)})`], [OWN, "inherit"], [KIND, "inherit"]];
+    // What the browser gives an element is in our own layer, if anywhere.
+    if (keyword === "revert") return [["font-family", `var(${UA},${inherited(initial)})`], [OWN, "revert-layer"], [KIND, "revert-layer"]];
     if (keyword === "initial") family = initial;
-    const kind = known ?? kindOf(family), names = variablesIn(family);
-    if (known || kind !== "text" || !names.length) return [["font-family", convertedFamily(family, kind)], [OWN, family], [KIND, kind === "text" ? "initial" : " "]];
+    const kind = kindOf(family), names = variablesIn(family);
+    if (kind !== "text" || !names.length) return [["font-family", convertedFamily(family, kind)], [OWN, family], [KIND, kind === "text" ? "initial" : " "]];
     return conditional(family, names);
+  };
+  // What a converted style said before, as read from its copy.
+  const authored = (style) => {
+    const own = style.getPropertyValue(OWN).trim();
+    return own === "revert-layer" ? "revert" : own || "inherit";
   };
   // A variable can hold an icon or code font in one place and not in another.
   // The rule that sets it then says so in an empty variable of its own.
@@ -85,7 +102,7 @@ ${controls}{${OWN}:${control};${KIND}:initial;font-family:${lexend(control)}}
 ${code}{${off};${OWN}:monospace;${KIND}: }
 math{${off};${OWN}:math;${KIND}: }
 ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-family:var(${OWN},${text})}}
-${extra.pseudo ? `${extra.pseudo}{${ON}:;${GLYPHS}:}` : ""}
+${extra.pseudo ? `@property ${GENERATED}{syntax:"*";inherits:false}${extra.pseudo}{${GENERATED}: }` : ""}
 ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${controls}{${UA}:${lexend(control)}}${code},textarea{${UA}:monospace}math{${UA}:math}}` : ""}`;
   };
 
@@ -130,8 +147,9 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
       if (plain > 0) { start = count(plain); continue; }
       let at = end(prelude, text, start);
       const mark = text[at];
-      if (mark === undefined) break;
       const before = text.slice(start, at);
+      // A last statement that nothing ends may or may not count.
+      if (mark === undefined) { if (/^(?:\s|\/\*[^]*?\*\/)*$/.test(before)) break; return null; }
       start = at + 1;
       if (mark === "}") {
         if (!outer.length) return null;
@@ -167,6 +185,10 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
   const isOurs = (sheet) => Boolean(sheet.ownerNode?.id?.startsWith("lexend-the-web-"));
   // Stylesheets that scripts add rules to, which their text says nothing of.
   const scripted = new WeakSet();
+  const noteScripted = (sheet) => {
+    scripted.add(sheet);
+    for (const known of Object.values(related)) known.delete(sheet);
+  };
   const visitRules = (sheet, words, visit) => {
     const owner = sheet.ownerNode, text = owner?.localName === "style" && !scripted.has(sheet) ? owner.textContent : "";
     const index = text && indexText(text, words);
@@ -191,43 +213,42 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
     for (let current = rule; current; current = current.parentRule) if (current.selectorText) return current.selectorText;
     return "";
   };
-  const always = /(?:^|,)\s*(?::root|html|:host)\s*(?:,|$)/;
-  // `var(--face, monospace)` is only code where nothing sets the variable.
-  const fromFallback = (value) => value.startsWith("var(") && kindOf(value) !== "text"
-    && kindOf(split(value).filter((part) => !part.startsWith("var(")).join()) === "text";
-  const topVariables = (value) => split(value).filter((part) => part.startsWith("var(")).map((part) => variablesIn(part)[0]);
-  const withoutFallbacks = (value) => split(value).map((part) => part.startsWith("var(") ? `var(${variablesIn(part)[0]})` : part).join(", ");
   // `unsupported` is told once when some rule cannot be expressed this way.
   const create = ({ initial, unsupported }) => {
     // Converted rules with what they said before, to take it all back. Pages
     // that keep replacing stylesheets must be able to forget the old ones.
-    let converted = new WeakMap(), lengths = new WeakMap();
+    let converted = new WeakMap(), lengths = new WeakMap(), constructed = [];
     // Imported stylesheets arrive later, and only the importing one tells.
     let importing = new WeakSet();
     let stopped = false, important = false, reverts = false;
     const stop = (reason) => { stopped = true; unsupported(reason); };
     // The page's own text for pseudo-elements keeps its font. Rules that style
-    // elements as well switch the font off for the pseudo-elements alone.
+    // elements as well leave it out where a variable says they style those.
     const generated = new Set();
 
+    // What has to be declared for a font, or null where only looking at the
+    // elements can tell: what the rules below one in the cascade say.
+    const declare = (family) => {
+      if (family === "revert-layer") { stop("revert-layer"); return null; }
+      reverts ||= family === "revert";
+      for (const name of variablesIn(family)) use(name);
+      if (family.includes("var(")) weigh(family);
+      return declarationsFor(family, initial);
+    };
     const convertRule = (rule, style, family) => {
       const selector = selectorOf(rule);
+      let both = false;
       if (pseudoElement.test(selector)) {
         const selectors = split(selector), pseudo = selectors.filter((item) => pseudoElement.test(item));
         if (pseudo.length === selectors.length) return;
         // What only inherits follows its element, as it would anyway.
-        if (!/^(?:inherit|unset)$/i.test(family)) for (const item of pseudo) generated.add(item.match(pseudoElement)[0].replace(/^:(?!:)/, "::"));
+        both = !/^(?:inherit|unset)$/i.test(family);
+        if (both) for (const item of pseudo) generated.add(item.match(pseudoElement)[0].replace(/^:(?!:)/, "::"));
       }
-      // What the rules below it in the cascade say is only known per element.
-      if (family === "revert-layer") { stop("revert-layer"); return; }
-      reverts ||= family === "revert";
-      const priority = style.getPropertyPriority("font-family"), names = variablesIn(family);
+      const declarations = declare(family), priority = style.getPropertyPriority("font-family");
+      if (!declarations) return;
       important ||= priority === "important";
-      for (const name of names) use(name);
-      if (fromFallback(family)) doubt(names, family, rule);
-      apply(rule, style, declarationsFor(family, initial), { family, priority });
-    };
-    const apply = (rule, style, declarations, { family, priority }) => {
+      if (both) declarations[0][1] = declarations[0][1].replace(/var\(--lexend-(?:on|glyphs),\)/g, `var(${GENERATED},$&)`);
       for (const [name, value] of declarations) style.setProperty(name, value, priority);
       converted.set(rule, { family, priority, applied: style.fontFamily });
     };
@@ -239,7 +260,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
       if (!family) { if (style.font) stop("font shorthand"); return; }
       if (converted.get(rule)?.applied === family) return;
       // Copied from a converted rule, or left by this extension's last version.
-      if (family.includes("var(--lexend-")) family = style.getPropertyValue(OWN).trim() || "inherit";
+      if (family.includes("var(--lexend-")) family = authored(style);
       convertRule(rule, style, family);
     }, (sheet, rule) => { importing.add(rule.parentStyleSheet); convertSheet(sheet); });
     // Returns whether anything was new.
@@ -253,17 +274,20 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
         return false;
       }
       if (!again && lengths.get(sheet) === rules.length && !importing.has(sheet)) return false;
+      // Nothing in the document leads back to a sheet that a script puts away.
+      if (!sheet.ownerNode && !sheet.parentStyleSheet && !lengths.has(sheet)) constructed.push(new WeakRef(sheet));
       visitRules(sheet, fontWords, convertRules);
       lengths.set(sheet, rules.length);
       unscanned.push(sheet);
       return true;
     };
-    // One rule was inserted, and everything else is as it was. Ours can be the
-    // first stylesheet of a page, which is where some scripts put theirs.
+    // One rule was inserted. Others may have been since the sheet was read, but
+    // none with a font in it. Ours can be the first stylesheet of a page, which
+    // is where some scripts put theirs.
     const convertInserted = (sheet, index) => {
-      const rules = sheet.cssRules, known = lengths.get(sheet);
-      scripted.add(sheet);
-      if (!rules[index] || !isOurs(sheet) && known !== rules.length - 1) return convertSheet(sheet, true);
+      const rules = sheet.cssRules;
+      noteScripted(sheet);
+      if (!rules[index] || !isOurs(sheet) && !lengths.has(sheet)) return convertSheet(sheet, true);
       convertRules([rules[index]]);
       lengths.set(sheet, rules.length);
       unscanned.push(rules[index]);
@@ -274,26 +298,31 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
 
     // Variables that fonts are read from. Only when one of them holds a code
     // or icon font somewhere do the rules that set them have to say which.
-    const names = new Set(), texts = new Set(), certain = new Set(), aliases = new Map();
-    let grew = false, mixed = false, unscanned = [], doubtful = [], words = null;
+    const names = new Set(), texts = new Set(), codes = new Set(), aliases = new Map();
+    let grew = false, mixed = false, unscanned = [], words = null;
     const use = (name) => { if (!names.has(name)) { names.add(name); grew = true; words = null; } };
-    const doubt = (names, family, rule) => {
-      if (doubtful.length % 256 === 255) doubtful = doubtful.filter(({ rule }) => !rule || rule.deref());
-      doubtful.push({ names, family, rule: rule && new WeakRef(rule) });
-    };
-    const holdsText = (name, seen = new Set()) => !seen.has(name) && Boolean(seen.add(name)) && (texts.has(name) || [...aliases.get(name) ?? []].some((inner) => holdsText(inner, seen)));
+    // Every distinct font with a variable in it. A companion cannot say that
+    // its variable is unset, so where that decides between text and code, as
+    // in `var(--face, monospace)`, only the elements can tell.
+    const weighed = new Set();
+    let unweighed = false;
+    const weigh = (value) => { if (!weighed.has(value)) { weighed.add(value); unweighed = true; } };
+    const holds = (kinds, name, seen = new Set()) => !seen.has(name) && Boolean(seen.add(name))
+      && (kinds.has(name) || [...aliases.get(name) ?? []].some((inner) => holds(kinds, inner, seen)));
+    const ambiguous = (value) => fallbacksIn(value).some(([name, fallback]) => holds(texts, name)
+      && (kindOf(fallback) !== "text" || variablesIn(fallback).some((inner) => holds(codes, inner))));
     const offFor = (value) => {
       const inner = variablesIn(value);
-      return kindOf(value) !== "text" ? " " : inner.length ? unless(inner, null) : "initial";
+      return /^(?:inherit|unset|revert)$/.test(value) ? "inherit" : kindOf(value) !== "text" ? " " : inner.length ? unless(inner, null) : "initial";
     };
-    const notice = (name, value, everywhere) => {
-      const inner = variablesIn(value), kind = kindOf(value);
+    const notice = (name, value) => {
+      if (/^(?:inherit|unset|revert|initial)$/.test(value)) return;
+      if (value === "revert-layer") { stop("revert-layer"); return; }
+      const inner = variablesIn(value), kinds = kindOf(value) !== "text" ? codes : named(value) ? texts : null;
       for (const other of inner) use(other);
-      if (inner.length) aliases.set(name, new Set([...aliases.get(name) ?? [], ...inner]));
-      if (fromFallback(value)) doubt(inner, value, null);
-      if (kind !== "text") { if (!mixed) mixed = grew = true; }
-      else if (named(value)) texts.add(name);
-      if (everywhere) certain.add(name);
+      if (inner.length) { aliases.set(name, new Set([...aliases.get(name) ?? [], ...inner])); weigh(value); }
+      if (kinds && !kinds.has(name)) { kinds.add(name); unweighed = true; }
+      if (kinds === codes && !mixed) mixed = grew = true;
     };
     // Called after stylesheets changed, with what gives all of them.
     const resolveVariables = (sheets) => {
@@ -304,13 +333,15 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
         if (grew) targets = sheets();
         grew = false;
         setters = [];
-        words ??= new RegExp([...names].map((name) => name.replace(/[^\w-]/g, "\\$&")).join("|"), "g");
+        words ??= new RegExp(["@import", ...[...names].map((name) => name.replace(/[^\w-]/g, "\\$&"))].join("|"), "g");
         const visit = (rules) => everyRule(rules, (rule) => {
-          for (const name of names) {
-            const value = rule.style.getPropertyValue(name);
+          const style = rule.style;
+          // Design systems have hundreds of variables, and short rules.
+          for (const name of names.size > style.length * 4 ? [...style].filter((name) => names.has(name)) : names) {
+            const value = style.getPropertyValue(name);
             if (!value) continue;
-            notice(name, value, always.test(selectorOf(rule)));
-            setters.push({ rule, name, value });
+            notice(name, value);
+            setters.push({ rule, style, name, value });
           }
         });
         for (const target of targets) {
@@ -319,15 +350,10 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
         }
       } while (grew && !stopped);
       grew = false;
-      doubtful = doubtful.filter(({ names, family, rule }) => {
-        if (stopped || !names.some((name) => holdsText(name))) return true;
-        if (!rule || !topVariables(family).every((name) => certain.has(name))) { stop("variable fallback"); return true; }
-        const style = rule.deref()?.style, simple = withoutFallbacks(family);
-        if (style) apply(rule.deref(), style, conditional(simple, variablesIn(simple)), converted.get(rule.deref()));
-        return false;
-      });
-      if (mixed) for (const { rule, name, value } of setters) {
-        const style = rule.style, priority = style.getPropertyPriority(name), off = offFor(value);
+      if (unweighed && !stopped && [...weighed].some(ambiguous)) stop("variable fallback");
+      unweighed = false;
+      if (mixed && !stopped) for (const { rule, style, name, value } of setters) {
+        const priority = style.getPropertyPriority(name), off = offFor(value);
         // An empty value reads the same as none.
         if (companions.get(rule)?.[name] === off + priority) continue;
         companions.set(rule, { ...companions.get(rule), [name]: off + priority });
@@ -341,7 +367,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
       for (const name of names) {
         const value = style.getPropertyValue(name);
         if (!value) continue;
-        notice(name, value, false);
+        notice(name, value);
         if (mixed) offs.push([OFF + name, offFor(value)]);
       }
       return offs;
@@ -350,7 +376,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
     // ---- Undoing ---------------------------------------------------------
 
     const restore = (sheets) => {
-      for (const sheet of sheets) try {
+      for (const sheet of new Set([...sheets, ...constructed.map((sheet) => sheet.deref()).filter(Boolean)])) try {
         everyRule(sheet.cssRules, (rule) => {
           const before = converted.get(rule), style = rule.style;
           for (const name of Object.keys(companions.get(rule) ?? {})) style.removeProperty(OFF + name);
@@ -362,7 +388,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
         });
       } catch { /* Unreadable, so never converted. */ }
     };
-    return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, names, unsettled: () => grew, revision: () => [names.size, mixed, important].join(),
+    return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, declare, names, unsettled: () => grew || unweighed, revision: () => [names.size, mixed, important].join(),
       important: () => important, extra: () => ({ pseudo: [...generated].join(), reverts }) });
   };
 
@@ -374,10 +400,14 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
     try {
       const rules = sheet.cssRules, known = related[selector].get(sheet);
       if (known?.length === rules.length) return known.answer;
-      const search = (rules) => [...rules].some((rule) => rule.selectorText?.includes(selector) || rule.styleSheet && mentions([rule.styleSheet], selector) || rule.cssRules?.length && search(rule.cssRules));
-      let answer = false;
+      const search = (rules) => [...rules].some((rule) => {
+        imports ||= rule.type === 3;
+        return rule.selectorText?.includes(selector) || rule.styleSheet && mentions([rule.styleSheet], selector) || rule.cssRules?.length && search(rule.cssRules);
+      });
+      let answer = false, imports = false;
       visitRules(sheet, selector === ":has(" ? /:has\(|@import/gi : /:focus-within|@import/gi, (rules) => { answer ||= search(rules); });
-      related[selector].set(sheet, { length: rules.length, answer });
+      // An imported stylesheet can still be on its way.
+      if (!imports) related[selector].set(sheet, { length: rules.length, answer });
       return answer;
     } catch { return true; }
   });
@@ -388,5 +418,5 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
     get focusWithin() { return mentions(sheets, ":focus-within"); }
   });
 
-  globalThis.LexendRules = Object.freeze({ create, survey, staticCss, declarationsFor, kindOf, iconFont, codeFont, LEXEND, SYMBOLS, NATIVE, OWN, KIND, ON, GLYPHS });
+  globalThis.LexendRules = Object.freeze({ create, survey, noteScripted, authored, staticCss, kindOf, iconFont, codeFont, LEXEND, SYMBOLS, NATIVE, OWN, KIND, ON, GLYPHS });
 })();

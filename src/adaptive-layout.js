@@ -195,7 +195,7 @@
       styles: new WeakMap(), pseudoStyles: new WeakMap(), paintStyles: new WeakMap(),
       snapshots: [new WeakMap(), new WeakMap()],
       textRects: new WeakMap(), containedRects: new WeakMap(), visible: new WeakMap(),
-      boxes: new WeakMap(), hasBox: new WeakMap()
+      boxes: new WeakMap(), hasBox: new WeakMap(), media: new WeakMap()
     });
     // Until a repair is written, only the font differs from the baseline.
     let pristine = false;
@@ -203,7 +203,14 @@
       pristine = false;
       if (measurements) measurements = freshMeasurements();
     };
+    // Checks of neighbours ask for the same boxes, and share their answers.
+    let sharing = false;
+    const together = (callback) => withMeasurements(() => {
+      sharing = true;
+      try { return callback(); } finally { sharing = false; }
+    });
     const withMeasurements = (callback) => {
+      if (sharing) return callback();
       const previous = measurements;
       measurements = freshMeasurements();
       editorOwnership = new WeakMap();
@@ -687,7 +694,10 @@
       let block = element;
       while (block && styleFor(block).display === "inline") block = ancestor(block);
       const room = block ? boxFor(block) : box;
-      return text.left >= room.left - 1 && text.right <= room.right + 1 && text.top >= room.top - 1 && text.bottom <= room.bottom + 1;
+      // A line that no longer fits starts in the padding.
+      const padding = prose && block ? parseFloat(styleFor(block).paddingBottom) || 0 : 0;
+      return text.left >= room.left - 1 && text.right <= room.right + 1 && text.top >= room.top - 1 && text.bottom <= room.bottom + 1
+        && (!padding || text.bottom <= room.bottom - padding + parseFloat(css.fontSize) / 2);
     };
     // A neighbour that spills over or floats can lie on what comes next to it.
     const calmAround = (element, calm) => {
@@ -702,7 +712,7 @@
     // Long text that wide gutters leave little room for gets some of it back.
     const squeezed = (element) => {
       const css = styleFor(element), side = (name) => parseFloat(css[name]) || 0;
-      if (boxFor(element).width - side("paddingLeft") - side("paddingRight") >= 260 || element.textContent.trim().split(/\s+/).length < 16) return false;
+      if (boxFor(element).width - side("paddingLeft") - side("paddingRight") - side("borderLeftWidth") - side("borderRightWidth") >= 260 || element.textContent.trim().split(/\s+/).length < 16) return false;
       if (side("marginLeft") >= 24 && side("marginRight") >= 24) return true;
       for (let current = element, depth = 0; current && depth < 4; current = ancestor(current), depth++) {
         const outer = styleFor(current);
@@ -791,7 +801,7 @@
       if (branch.shadowRoot || [...region.nested].some((root) => region.owner(root.host) === branch)) return false;
       const elements = [branch, ...branch.getElementsByTagName("*")];
       const unfit = controls ? unproseSelector : `${unproseSelector},${controlSelector}`;
-      if (elements.length > proseLimit || branch.matches(unfit) || branch.querySelector(unfit)) return false;
+      if (elements.length > proseLimit || branch.matches(unfit) || branch.querySelector(unfit) || branch.closest(panelSelector)) return false;
       if (/\p{Script=Hangul}/u.test(branch.textContent)) return false;
       const stacked = (element) => {
         const css = styleFor(element);
@@ -803,8 +813,23 @@
         if (size < 28 && !element.closest("h1,h2,h3,h4,h5,h6,[role='heading'],a[href]")) return true;
         let block = element;
         while (block !== branch && styleFor(block).display === "inline") block = block.parentElement;
-        const room = boxFor(block).width - (parseFloat(styleFor(block).paddingLeft) || 0) - (parseFloat(styleFor(block).paddingRight) || 0) - 8;
-        return element.textContent.split(/\s+/).every((word) => word.length * size * 0.9 < room);
+        const room = boxFor(block).width - (parseFloat(styleFor(block).paddingLeft) || 0) - (parseFloat(styleFor(block).paddingRight) || 0) - Math.max(8, (parseFloat(css.letterSpacing) || 0) * 2);
+        const text = bounds(directTextRects(element));
+        if (!text || text.bottom - text.top < size * 2 && text.right - text.left < room) return true;
+        if (css.wordBreak === "break-all" || css.hyphens === "auto") return false;
+        return element.textContent.split(/\s+/).every((word) => word.length * (size * 1.2 + (parseFloat(css.letterSpacing) || 0)) < room);
+      };
+      // Where the padding below the contents of a box begins.
+      const inside = (element) => {
+        const css = styleFor(element);
+        return boxFor(element).bottom - (parseFloat(css.paddingBottom) || 0) - (parseFloat(css.borderBottomWidth) || 0);
+      };
+      // Halves of one control that no longer have the same height.
+      const stepped = (element) => {
+        const next = element.nextElementSibling;
+        if (!next?.matches(actionSelector) || !element.matches(actionSelector)) return false;
+        const box = boxFor(element), other = boxFor(next);
+        return Math.abs(other.left - box.right) <= 5 && other.top < box.bottom && Math.abs(box.height - other.height) > 0.25;
       };
       const inRow = new Set();
       for (const element of elements) {
@@ -814,6 +839,7 @@
         if (inRow.has(element) && directTextRects(element).length > 1) return false;
         if (protection.protected(element)) { if (styleFor(element).display !== "inline") return false; continue; }
         if (element.localName === "br") continue;
+        if (stepped(element) || element !== branch && styleFor(element).display !== "inline" && boxFor(element).bottom > inside(element.parentElement) + 1) return false;
         if (element.matches(controlSelector)) {
           if (!comfortable(element) || [element, ...element.getElementsByTagName("*")].some((inner) => directTextRects(inner).length > 1)) return false;
           continue;
@@ -839,8 +865,9 @@
       accept(branch, texts, elements.filter((element) => !protection.protected(element)));
       return true;
     });
-    const controlSelector = "button,input,[role='button']";
-    const unproseSelector = "img,video,canvas,svg,iframe,object,embed,picture,table,select,textarea,label,summary,slot,marquee,[contenteditable],input[type]:not([type='text' i],[type='search' i],[type='email' i],[type='url' i],[type='tel' i])";
+    const controlSelector = "button,input,[role='button']", actionSelector = `a[href],${controlSelector}`;
+    const panelSelector = "dialog,[role='dialog'],[aria-modal='true']";
+    const unproseSelector = `${panelSelector},img,video,canvas,svg,iframe,object,embed,picture,table,select,textarea,label,summary,slot,marquee,[contenteditable],input[type]:not([type='text' i],[type='search' i],[type='email' i],[type='url' i],[type='tel' i])`;
     // Which branches need another look, and which only changed colours.
     const compare = (region) => withMeasurements(() => {
       const changed = new Set();
@@ -1863,10 +1890,15 @@
         const css = styleFor(element);
         return css.backgroundImage !== "none" || css.backdropFilter && css.backdropFilter !== "none" ? null : rgb(css.backgroundColor);
       });
-      const mediaBoxes = remember((element) => {
-        const media = element.querySelectorAll("img,video,canvas,svg");
-        return media.length > 128 ? null : [...media].map((item) => rect(readBox(item)));
-      });
+      // A page's background is behind every branch, and asks for all of them.
+      const mediaBoxes = (element) => {
+        const known = measurements.media;
+        if (!known.has(element)) {
+          const media = element.querySelectorAll("img,video,canvas,svg");
+          known.set(element, media.length > 128 ? null : [...media].map((item) => rect(readBox(item))));
+        }
+        return known.get(element);
+      };
       for (const element of [...textElements, ...slotted]) {
         if (!/\p{L}|\p{N}/u.test([...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join(""))
             || element.closest(":disabled,[aria-disabled='true'],[inert]")) continue;
@@ -2087,7 +2119,7 @@
       finally { pristine = false; }
       if (region) remember(region);
     });
-    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, releaseCopies, release, collecting, compare, resized, grewFreely, isProse, forgetPaint, forget, entangled, repaint, boxOf: (element) => readBox(element),
+    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, releaseCopies, release, collecting, compare, resized, grewFreely, isProse, together, forgetPaint, forget, entangled, repaint, boxOf: (element) => readBox(element),
       refresh: (roots) => { capture(roots); repair(); } });
   };
 

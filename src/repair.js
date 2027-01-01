@@ -141,7 +141,7 @@
     // How far down the page the branches inside each element reach.
     let reached = new Map();
     const lowest = (branches, before = []) => {
-      const bottoms = new Map([...before].filter(([parent]) => parent.isConnected).map(([parent]) => [parent, -Infinity]));
+      const bottoms = new Map([...before].map(([parent]) => [parent, -Infinity]));
       for (const branch of branches) {
         const parent = branch.parentNode, bottom = layout.boxOf(branch).bottom + scrollY;
         if (!(bottoms.get(parent) >= bottom)) bottoms.set(parent, bottom);
@@ -296,7 +296,9 @@
         if (update && difference.around) { layout.forgetPaint(); difference = layout.compare(region); }
         const { repainted } = difference, whole = region;
         // A frame has to know how high its text was in the page's own font.
-        if (window === window.top) for (const branch of difference.changed) if (layout.isProse(branch, region, !engine.resizes())) difference.changed.delete(branch);
+        if (window === window.top) layout.together(() => {
+          for (const branch of difference.changed) if (layout.isProse(branch, region, !engine.resizes())) difference.changed.delete(branch);
+        });
         if (difference.changed.size) {
           if (difference.changed.size < region.branches.size && !layout.entangled(region)) {
             region = part(difference.changed);
