@@ -21,11 +21,13 @@ test("browser manifests describe the same extension", async () => {
 
   assert.equal(chrome.manifest_version, 3);
   assert.equal(chrome.version, packageJson.version);
-  for (const key of ["name", "version", "description", "permissions", "commands"]) {
+  for (const key of ["name", "version", "description", "commands"]) {
     assert.deepEqual(chrome[key], firefox[key]);
   }
 
   assert.deepEqual(chrome.permissions, ["storage"]);
+  assert.deepEqual(firefox.permissions, ["storage", "scripting"]);
+  for (const manifest of [chrome, firefox]) assert.equal(manifest.host_permissions, undefined);
   assert.equal(chrome.options_ui.page, "options.html");
   assert.equal(chrome.commands["toggle-current-site"].suggested_key.default,
     "Ctrl+Shift+L");

@@ -39,6 +39,9 @@
   let settings = settingsApi.normalizeSettings();
   let effective = null;
   let settingsLoaded = false;
+  // Converted from what the background script registered, until the saved
+  // settings are here to confirm it.
+  let early = false;
   let settingsLoadError = null;
   let rawSettings = {};
   let startupChanges = {};
@@ -1481,10 +1484,10 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
   // ---- State and settings updates ----------------------------------------
 
   const pageState = () => ({
-    ready: settingsLoaded && settingsLoadError === null,
+    ready: settingsLoaded && !early && settingsLoadError === null,
     pending: initializing || parser !== null || looking || restoringChanges !== null || hasWork() || repairLoading || repair?.pending() === true,
     refreshRevision,
-    healthy: settingsLoaded && settingsLoadError === null && lastError === null,
+    healthy: settingsLoaded && !early && settingsLoadError === null && lastError === null,
     error: settingsLoadError ?? lastError,
     active: isActive(),
     layoutRepair: isRepairActive(),
@@ -1523,6 +1526,19 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
     viewport = null;
     if (followsWindow) window.addEventListener("resize", resized, { passive: true });
     else window.removeEventListener("resize", resized);
+  };
+
+  const startEarly = ({ scope, layoutRepair }) => {
+    if (settingsLoaded || settingsLoadError !== null || !location.hostname) return;
+    early = true;
+    applySettings({ ...settings, enabled: true, scope, layoutRepair });
+  };
+  // Nobody knows whether the page should be converted after all.
+  const takeBackEarly = () => {
+    if (!early) return;
+    early = false;
+    applySettings({ ...settings, enabled: false });
+    settingsLoaded = false;
   };
 
   const applySettings = (nextSettings) => {
@@ -1634,8 +1650,10 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
       rawSettings = reconciled;
       startupChanges = {};
       settingsLoadError = null;
+      early = false;
       applySettings(confirmed);
     } catch (error) {
+      takeBackEarly();
       // An incomplete event stream cannot stand in for a saved snapshot. Stay
       // passive until a successful reload establishes the user's preferences.
       settingsLoadError = "SETTINGS_LOAD_FAILED";
@@ -1655,7 +1673,7 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
   extension.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "sync") return;
     if (restoringChanges) Object.assign(restoringChanges, changes);
-    if (!settingsLoaded) {
+    if (!settingsLoaded || early) {
       Object.assign(startupChanges, changes);
       return;
     }
@@ -1681,6 +1699,8 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
     return undefined;
   });
 
+  globalThis.LexendStartEarly = startEarly;
+  if (globalThis.LexendEarly) startEarly(globalThis.LexendEarly);
   start().finally(() => {
     initializing = false;
     notifyState();

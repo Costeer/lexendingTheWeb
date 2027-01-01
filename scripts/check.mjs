@@ -39,7 +39,9 @@ for (const target of targets) {
     throw new Error(`${target}: manifest and package versions differ`);
   }
 
-  if (manifest.permissions.some((permission) => permission !== "storage")) {
+  // Chrome would also want access to every host before it uses "scripting".
+  const allowed = target === "firefox" ? ["storage", "scripting"] : ["storage"];
+  if (manifest.host_permissions || manifest.permissions.some((permission) => !allowed.includes(permission))) {
     throw new Error(`${target}: unexpected extension permission`);
   }
 

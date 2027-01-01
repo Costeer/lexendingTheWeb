@@ -92,6 +92,43 @@
     }));
   };
 
+  // ---- Settings that are there before the page -----------------------------
+
+  // Reading settings takes longer than some pages need to appear. A registered
+  // script arrives with the page instead. It cannot carry data, so which files
+  // are registered says it, and sites with rules of their own are left out.
+  // Content scripts still read the settings, and correct what was out of date.
+  const EARLY = "early-settings";
+  const earlyScript = (settings) => {
+    if (!settings.enabled || settings.textScale !== 100 || settings.lineHeight > 0 || settings.letterSpacing > 0) return null;
+    return {
+      id: EARLY,
+      js: [...settings.scope === "all" ? ["src/early/headings.js"] : [], ...settings.layoutRepair ? ["src/early/repair.js"] : [], "src/early/ready.js"],
+      matches: ["http://*/*", "https://*/*"],
+      excludeMatches: settings.siteRules.map(({ hostname, includeSubdomains }) => `*://${includeSubdomains ? "*." : ""}${hostname}/*`).sort(),
+      runAt: "document_start", allFrames: true, persistAcrossSessions: true
+    };
+  };
+  const registerEarly = async () => {
+    const { scripting } = extension;
+    const wanted = earlyScript(settingsApi.decodeSettings(await extension.storage.sync.get(null)));
+    const [current] = await scripting.getRegisteredContentScripts({ ids: [EARLY] });
+    const key = (script) => script ? JSON.stringify([script.js.map((file) => file.replace(/^.*(?=src\/)/, "")), [...script.excludeMatches ?? []].sort()]) : "";
+    if (key(wanted) === key(current)) return;
+    // Without one, pages wait for their settings. An old one would be wrong.
+    if (current) await scripting.unregisterContentScripts({ ids: [EARLY] });
+    if (wanted) await scripting.registerContentScripts([wanted]);
+  };
+  // One at a time. Each run reads what is saved by then.
+  let earlyUpdate = Promise.resolve();
+  const updateEarly = () => {
+    if (!extension.scripting?.registerContentScripts) return earlyUpdate;
+    return earlyUpdate = earlyUpdate.then(registerEarly).catch(async (error) => {
+      console.warn("Lexend for the Web will wait for its settings on every page.", error);
+      await extension.scripting.unregisterContentScripts({ ids: [EARLY] }).catch(() => {});
+    });
+  };
+
   const toggleCurrentSite = async () => {
     const [tab] = await extension.tabs.query({ active: true, currentWindow: true });
     if (tab?.id === undefined) return;
@@ -212,6 +249,7 @@
     if (areaName === "sync" && (changes.enabled || changes.layoutRepair || changes.siteRules || changes.disabledSites)) {
       updateAllTabs().catch(() => {});
     }
+    if (areaName === "sync") updateEarly();
   });
 
   extension.commands?.onCommand.addListener((command) => {
@@ -223,10 +261,12 @@
   });
 
   extension.runtime.onInstalled.addListener(() => {
+    updateEarly();
     updateAllTabs().catch(() => {});
   });
 
   extension.runtime.onStartup.addListener(() => {
+    updateEarly();
     updateAllTabs().catch(() => {});
   });
 })();

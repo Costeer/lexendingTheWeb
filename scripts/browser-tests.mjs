@@ -15,6 +15,9 @@ import { createBrowserCalls, createBrowserDriver, findExtensionOrigin } from "./
 import { captureBrowserFailure, finishBrowserRun, startBrowserReport } from "./browser-run.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+// Notes its font while it is parsed, before settings can be read.
+const earlyFixture = `<!doctype html><title>Early</title><style>body{font:16px Arial}</style><p>Text</p>
+  <script>document.documentElement.dataset.parsed = getComputedStyle(document.querySelector("p")).fontFamily;</script>`;
 const { browserName, browserVersion, output } = parseBrowserArguments(process.argv.slice(2));
 const headlessFirefox = browserName === "firefox" && process.env.MOZ_HEADLESS === "1";
 const artifactDirectory = output ?? join(root, "dist/browser-tests", `${browserName}-${browserVersion}`);
@@ -57,7 +60,7 @@ try {
   const repairFrameFixture = '<!doctype html><style>html,body{height:100%}body{margin:0;font:12px/14px Arial;display:flex;align-items:center}span{display:inline-block;width:160px}button{position:absolute;right:0;top:50%;transform:translateY(-50%);font:12px Arial}</style><span>Readable bonus announcement</span><button>Close</button>';
   server = createServer((request, response) => {
     response.setHeader("Content-Type", "text/html; charset=utf-8");
-    response.end(request.url === "/frame" ? frameFixture : request.url === "/repair-caption" ? repairFrameFixture : request.url.startsWith("/history-") ? historyFixture : fixture);
+    response.end(request.url === "/early" ? earlyFixture : request.url === "/frame" ? frameFixture : request.url === "/repair-caption" ? repairFrameFixture : request.url.startsWith("/history-") ? historyFixture : fixture);
   });
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   const fixtureUrl = `http://127.0.0.1:${server.address().port}/`;
@@ -302,6 +305,31 @@ try {
     assert.equal(result.textScale, 110);
     assert.equal(result.theme, "dark");
     assert.deepEqual(result.siteRules.map((rule) => rule.hostname), ["keep.example"]);
+  });
+
+  // Chrome would also want access to every host before it uses the permission.
+  if (browserName === "firefox") await check("registered settings convert a page while it is parsed, except on sites with rules", async () => {
+    const parsed = async (expected) => {
+      await driver.switchTo().window(websiteTab);
+      // The registration follows a change of settings a moment later.
+      await driver.wait(async () => {
+        await driver.get(`${fixtureUrl}early`);
+        return (await script("document.documentElement.dataset.parsed")).includes("Lexend") === expected;
+      }, 15000, `Converted while parsing: ${expected}`, 200);
+      await driver.switchTo().window(optionsTab);
+    };
+    await mutate({ type: "patch", changes: { textScale: 100 } });
+    await parsed(true);
+    await mutate({ type: "addRule", rule: { hostname: "127.0.0.1", enabled: false } });
+    await parsed(false);
+    await mutate({ type: "removeRule", hostname: "127.0.0.1" });
+    await parsed(true);
+    await mutate({ type: "patch", changes: { enabled: false } });
+    await parsed(false);
+    await mutate({ type: "patch", changes: { enabled: true, textScale: 110 } });
+    await driver.switchTo().window(websiteTab);
+    await driver.get(fixtureUrl);
+    await driver.switchTo().window(optionsTab);
   });
 
   if (browserName === "chrome") await check("rendered settings save after the background worker restarts", async () => {
