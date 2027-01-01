@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { chromium } from "playwright";
+import { openPage, settled } from "./helpers/page.mjs";
+
+// Pages whose font rules are converted, so that the browser does the rest.
+let browser;
+test.before(async () => { browser = await chromium.launch({ headless: true }); });
+test.after(async () => { await browser?.close(); });
+// Counts every time the page's changes reach the content script.
+const counting = (source) => {
+  const receive = "const receive = (records) => {";
+  assert.equal(source.split(receive).length, 2);
+  return source.replace(receive, `${receive} globalThis.__received = (globalThis.__received ?? 0) + records.length;`);
+};
+const using = async (html, options, check) => {
+  const page = await openPage(browser, html, { transform: counting, engine: "rules", ...options });
+  try { await check(page); } finally { await page.close(); }
+};
+const LEXEND = /^"Lexend for the Web"/;
+const fonts = (page, ...selectors) => page.evaluate((selectors) => selectors.map((selector) => __family(selector)), selectors);
+const lexend = async (page, ...selectors) => { for (const [index, family] of (await fonts(page, ...selectors)).entries()) assert.match(family, LEXEND, selectors[index]); };
+const own = async (page, expected) => { for (const [selector, family] of Object.entries(expected)) assert.equal((await fonts(page, selector))[0], family, selector); };
+
+test("streaming, themes, states and layout changes never reach a script", () => using(
+  `<!doctype html><style>body{font:16px Arial}.dark{color:#eee}.dark p{font-family:Georgia}@media (max-width:600px){p{font-family:Verdana}}</style>
+   <main>${"<p>Existing text</p>".repeat(50)}</main><button aria-expanded="false">Go</button>`, {}, async (page) => {
+    await page.evaluate(async () => {
+      const text = document.querySelector("p").firstChild;
+      for (let i = 0; i < 20; i++) text.data += "word ";
+      document.body.className = "dark";
+      document.querySelector("button").setAttribute("aria-expanded", "true");
+      document.querySelector("button").focus();
+      await new Promise(requestAnimationFrame);
+    });
+    assert.match((await fonts(page, "p"))[0], /^"Lexend for the Web", Georgia/, "the browser applied the theme's font to converted text");
+    await page.setViewportSize({ width: 500, height: 800 });
+    assert.equal(await page.evaluate(() => globalThis.__received ?? 0), 0);
+    assert.equal(await page.evaluate(() => document.querySelectorAll("[data-lexend],[style]").length), 0);
+  }));
+
+test("new elements are right as soon as they exist", () => using(
+  "<!doctype html><style>body{font:16px Arial}.serif{font-family:Georgia,serif}.i{font-family:'Site Icons'}</style><main></main>", {}, async (page) => {
+    const families = await page.evaluate(() => {
+      document.querySelector("main").innerHTML = '<p>Plain</p><p class="serif">Serif</p><code>code</code><i class="i">home</i><input>';
+      return ["p", ".serif", "code", ".i", "input"].map((selector) => __family(selector));
+    });
+    for (const index of [0, 1, 4]) assert.match(families[index], LEXEND);
+    assert.equal(families[2], "monospace");
+    assert.match(families[3], /^"Site Icons"/);
+  }));
+
+test("rules that scripts add are converted, wherever they add them", () => using(
+  `<!doctype html><style id="main">body{font:16px Arial}@media all{#b{color:red}}</style>
+   ${["a", "b", "c", "d", "e", "f"].map((id) => `<p id="${id}">Text</p>`).join("")}`, {}, async (page) => {
+    await page.evaluate(async () => {
+      const sheet = document.querySelector("#main").sheet;
+      sheet.insertRule("#a{font-family:Georgia}", sheet.cssRules.length);
+      [...sheet.cssRules].find((rule) => rule.media).insertRule("#b{font-family:Georgia}", 0);
+      const adopted = new CSSStyleSheet();
+      adopted.replaceSync("#c{font-family:Georgia}");
+      document.adoptedStyleSheets = [adopted];
+      const later = new CSSStyleSheet();
+      document.adoptedStyleSheets = [adopted, later];
+      later.replaceSync("#d{font-family:Georgia}");
+      const style = document.createElement("style");
+      style.textContent = "#e{font-family:Georgia}";
+      document.head.append(style);
+      await new Promise((resolve) => setTimeout(resolve));
+      style.append("#f{font-family:Georgia}");
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+    for (const id of ["a", "b", "c", "d", "e", "f"]) assert.match((await fonts(page, `#${id}`))[0], /^"Lexend for the Web", Georgia/, id);
+  }));
+
+test("variables, keywords and mixed lists keep their meaning", () => using(
+  `<!doctype html><style>
+     :root{--text:Georgia;--code:"Fira Code",monospace;--alias:var(--code);--swap:Verdana}
+     body{font-family:var(--text)}.code{font-family:var(--code)}.alias{font-family:var(--alias)}.fallback{font-family:var(--missing,Verdana)}
+     .swap{font-family:var(--swap)}.terminal{--swap:monospace}
+     .inherit{font-family:inherit}.unset{all:unset}.initial{font-family:initial}.revert{font-family:revert}
+     h2{font-family:Times}h2 .inherit,h2 button{font-family:inherit}
+   </style>
+   <p id="text">Text</p><p class="code">Code</p><p class="alias">Code</p><p class="fallback">Text</p><p class="swap">Text</p>
+   <div class="terminal"><p class="swap" id="terminal">Code</p></div>
+   <p class="inherit">Text</p><p class="unset">Text</p><p class="initial">Text</p><p class="revert">Text</p><button class="revert" id="control">Go</button>
+   <h2>Title <span class="inherit">part</span><button id="inside">Go</button></h2>`, { settings: { scope: "body" } }, async (page) => {
+    await lexend(page, "#text", ".fallback", ".swap", ".inherit", ".unset", ".initial", ".revert", "#control");
+    const code = await page.evaluate(() => [...document.querySelectorAll(".code,.alias,#terminal")].map((element) => getComputedStyle(element).fontFamily));
+    for (const family of code) assert.doesNotMatch(family, /Lexend for the Web/);
+    await own(page, { h2: "Times", "h2 .inherit": "Times", "#inside": "Times" });
+  }));
+
+test("inline fonts are converted without touching the page's own declaration", () => using(
+  `<!doctype html><style>body{font:16px Arial}</style><p id="a" style="font-family:Georgia">A</p><p id="b" style="font-family:monospace">B</p>
+   <p id="c" style="font-family:Georgia!important">C</p><font face="Verdana" id="d">D</font><p id="e">E</p>`, {}, async (page) => {
+    await lexend(page, "#a", "#c", "#d");
+    await own(page, { "#b": "monospace" });
+    assert.equal(await page.locator("#a").getAttribute("style"), "font-family:Georgia");
+    await page.evaluate(async () => { document.querySelector("#e").style.fontFamily = "Georgia"; document.querySelector("#a").style.fontFamily = ""; await Promise.resolve(); });
+    assert.match((await fonts(page, "#e"))[0], /^"Lexend for the Web", Georgia/);
+    assert.match((await fonts(page, "#a"))[0], /^"Lexend for the Web", Arial/);
+    await page.evaluate(() => __update({ enabled: false }));
+    await own(page, { "#a": "Arial", "#c": "Georgia", "#d": "Verdana", "#e": "Georgia" });
+    assert.equal(await page.evaluate(() => document.querySelectorAll("[data-lexend],[data-lexend-native]").length), 0);
+  }));
+
+test("text a site generates keeps its font beside converted elements", () => using(
+  `<!doctype html><style>body{font:16px Arial}.a,.a::before{font-family:Georgia}.a::before{content:"x"}.b::before{content:"y";font-family:Verdana}</style>
+   <p class="a">A</p><p class="b">B</p>`, {}, async (page) => {
+    await lexend(page, ".a", ".b");
+    assert.equal(await page.evaluate(() => __family(".a", document, "::before")), "Georgia");
+    assert.equal(await page.evaluate(() => __family(".b", document, "::before")), "Verdana");
+  }));
+
+test("components are converted however their shadow trees come about", async () => {
+  const shadow = "<style>p{font-family:Georgia}</style><p>Text</p>";
+  await using(`<!doctype html><style>body{font:16px Arial}</style>
+    <div class="host"><template shadowrootmode="open">${shadow}</template></div>
+    <span class="host"><template shadowrootmode="open">${shadow}<slot></slot></template>Light</span>
+    <x-known class="host"><template shadowrootmode="open">${shadow}</template></x-known><main></main>`, {}, async (page) => {
+    await page.evaluate(async (shadow) => {
+      const main = document.querySelector("main"), host = () => Object.assign(document.createElement("div"), { className: "host" });
+      const attached = host();
+      main.append(attached);
+      attached.attachShadow({ mode: "open" }).innerHTML = shadow;
+      const before = host();
+      before.attachShadow({ mode: "open" }).innerHTML = shadow;
+      main.append(before);
+      const unsafe = host();
+      main.append(unsafe);
+      unsafe.setHTMLUnsafe(`<div class="host"><template shadowrootmode="open">${shadow}</template></div>`);
+      await new Promise((resolve) => setTimeout(resolve));
+      main.prepend(before);
+    }, shadow);
+    await page.waitForFunction(() => [...document.querySelectorAll(".host")].filter((host) => host.shadowRoot)
+      .every((host) => /^"Lexend for the Web", Georgia/.test(getComputedStyle(host.shadowRoot.querySelector("p")).fontFamily)));
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll(".host")].filter((host) => host.shadowRoot).length), 6);
+  });
+});
+
+test("pausing gives every rule back exactly", () => using(
+  `<!doctype html><style>
+     @import url("data:text/css,.x{font-family:Georgia}");@layer a,b;
+     body{font:italic 700 16px/1.5 Arial,sans-serif}.a{font-family:Georgia!important;color:red}.b\\{c{content:"{font:"}
+     @media (min-width:1px){.c{font-family:"Site Icons",Arial}@supports (display:grid){.d{&:hover{font-family:Times}color:red;font-family:Verdana}}}
+     :root{--f:monospace}.e{font-family:var(--f)}.f{--f:Arial}.g{all:unset}.h{font:inherit}
+   </style><p class="a">A</p>`, {}, async (page) => {
+    const text = () => page.evaluate(() => [...document.styleSheets].filter((sheet) => !sheet.ownerNode.id).map((sheet) => [...sheet.cssRules].map((rule) => rule.cssText).join("\n")).join("\n"));
+    const converted = await text();
+    assert.match(converted, /--lexend-on/);
+    await page.evaluate(() => __update({ enabled: false }));
+    const restored = await text();
+    assert.equal(restored, await page.evaluate(() => {
+      const copy = document.createElement("style");
+      copy.textContent = document.querySelector("style").textContent;
+      document.head.append(copy);
+      return [...copy.sheet.cssRules].map((rule) => rule.cssText).join("\n");
+    }));
+    await page.evaluate(() => __update({ enabled: true }));
+    await settled(page);
+    await lexend(page, ".a");
+  }));
+
+test("headings follow the scope without converting anything again", () => using(
+  "<!doctype html><style>body{font:16px Arial}h1{font-family:Georgia}</style><h1>Title <b>part</b></h1><p>Text</p>", {}, async (page) => {
+    await lexend(page, "h1", "h1 b", "p");
+    await page.evaluate(() => __update({ scope: "body" }));
+    await settled(page);
+    await own(page, { h1: "Georgia", "h1 b": "Georgia" });
+    await lexend(page, "p");
+  }));
+
+test("rules that cannot be read or converted fall back to marking elements", async () => {
+  for (const css of ["p{font:var(--title)}:root{--title:700 20px Georgia}", '@import url("http://foreign.test/a.css");']) {
+    await using(`<!doctype html><style>body{font:16px Arial}</style><style>${css}</style><p>Text</p><code>code</code>`, {}, async (page) => {
+      if (css.startsWith("@import")) await page.waitForFunction(() => document.querySelector("[data-lexend]"));
+      await settled(page);
+      await lexend(page, "p");
+      await own(page, { code: "monospace" });
+      assert.equal(await page.evaluate(() => document.styleSheets[0].cssRules.length > 0 && [...document.styleSheets].some((sheet) => {
+        try { return !sheet.ownerNode.id && [...sheet.cssRules].some((rule) => rule.cssText.includes("--lexend-on")); } catch { return false; }
+      })), false, "no rule stays converted");
+    });
+  }
+});
+
+test("rolling counters keep their rows at the page's own height", () => using(
+  `<!doctype html><style>body{font:16px Arial}.window{height:18px;overflow:hidden;display:inline-block}.strip{display:block}.strip span{display:block}</style>
+   <span class="window"><span class="strip">${Array.from({ length: 10 }, (_, i) => `<span>${i}</span>`).join("")}</span></span><p>Text</p>`, {}, async (page) => {
+    await own(page, { ".strip span": "Arial" });
+    await lexend(page, "p");
+  }));
+
+test("the embedded font is ready without a request", async () => {
+  const requests = [];
+  await using("<!doctype html><style>body{font:16px Arial}</style><p>Text</p>", { before: (page) => page.on("request", (request) => requests.push(request.url())) }, async (page) => {
+    assert.equal(await page.evaluate(() => document.fonts.check('16px "Lexend for the Web"', "Text")), true);
+    assert.deepEqual(requests.filter((url) => url.endsWith(".woff2")), []);
+  });
+  const { embeddedFont } = await import("../scripts/embed-font.mjs");
+  assert.equal(await readFile("src/font.js", "utf8"), await embeddedFont(), "src/font.js matches the font file");
+});

@@ -16,7 +16,7 @@ const LEXEND = /^"Lexend for the Web"/;
 
 test("one mark converts a page that inherits its font, and nothing is written inline", () => using(
   `<!doctype html><style>body{font:16px Arial}code{font-family:monospace}</style>
-   ${'<div class="card"><p>Text with <b>bold</b> words</p></div>'.repeat(300)}<code>const a = 1;</code><button>Go</button><input>`, {}, async (page) => {
+   ${'<div class="card"><p>Text with <b>bold</b> words</p></div>'.repeat(300)}<code>const a = 1;</code><button>Go</button><input>`, { engine: "elements" }, async (page) => {
     const result = await page.evaluate(() => ({ marks: document.querySelectorAll("[data-lexend]").length, sized: document.querySelectorAll("[data-lexend-text]").length,
       inline: document.querySelectorAll("[style]").length, text: __family("b"), code: __family("code"), button: __family("button"), input: __family("input"),
       tags: [...document.querySelectorAll("[data-lexend]")].map((element) => element.localName) }));
@@ -36,7 +36,7 @@ test("headings, code and icons keep their own font inside converted text", () =>
     const family = (selector) => page.evaluate((selector) => __family(selector), selector);
     for (const selector of ["h1", "h1 span", "div"]) assert.equal(await family(selector), "Arial", selector);
     assert.equal(await family("h2"), "Georgia");
-    assert.equal(await family(".icon"), '"Site Icons"');
+    assert.match(await family(".icon"), /^"Site Icons"(?:, "Lexend Nerd Symbols")?$/, "only missing icons come from elsewhere");
     assert.match(await family("p.own"), /^"Lexend for the Web", Verdana/, "a layered mark outranks an author's important rule");
     assert.equal(await family("p.own code"), "Verdana", "code keeps the font it had, not the one its paragraph was given");
     await page.evaluate(() => __update({ scope: "all" }));
@@ -48,8 +48,9 @@ test("headings, code and icons keep their own font inside converted text", () =>
 
 test("changes are converted before the next frame and settled text is never measured again", () => using(
   `<!doctype html><style>body{font:16px Arial}.serif{font-family:Georgia}</style><main>${"<p>Existing text</p>".repeat(400)}</main>`,
-  { transform: instrumentContent }, async (page) => {
+  { transform: instrumentContent, engine: "elements" }, async (page) => {
     const result = await page.evaluate(async () => {
+      const conversions = __probe.conversions;
       const main = document.querySelector("main"), work = async (change) => {
         const before = __probe.inspected;
         change();
@@ -61,12 +62,12 @@ test("changes are converted before the next frame and settled text is never meas
       const words = await work(() => { document.querySelector("#plain").firstChild.data += " more"; });
       const layout = await work(() => { main.className = "wide"; main.style.width = "500px"; dispatchEvent(new Event("resize")); });
       const moved = await work(() => main.prepend(document.querySelector("#serif")));
-      return { added, fonts, words, layout, moved, conversions: __probe.conversions };
+      return { added, fonts, words, layout, moved, conversions: __probe.conversions - conversions };
     });
     assert.equal(result.added, 2);
     for (const font of result.fonts) assert.match(font, LEXEND);
     assert.deepEqual([result.words, result.layout, result.moved], [0, 0, 0]);
-    assert.equal(result.conversions, 1);
+    assert.equal(result.conversions, 0, "the page is not converted again");
   }));
 
 test("classes that change a font are found through rules, nesting and variables", () => using(

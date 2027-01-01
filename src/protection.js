@@ -74,9 +74,9 @@
   };
   // Strips whose rows are exactly as high as their font makes them, together
   // with the signs beside them. In another font they would show other digits.
-  const counters = (root) => {
+  const counters = (root, fifths = ":nth-child(5)") => {
     const found = new Set();
-    for (const fifth of root.querySelectorAll(":nth-child(5)")) {
+    for (const fifth of root.querySelectorAll(fifths)) {
       if (fifth.firstChild?.nextSibling) continue;
       const list = fifth.parentElement;
       if (!list?.parentElement || found.has(list) || !strip(list) || !windowed(list.parentElement)) continue;

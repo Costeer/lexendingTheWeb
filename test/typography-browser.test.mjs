@@ -688,7 +688,7 @@ test("newly painted automatic content gets a fresh layout baseline without refre
    document.addEventListener('contentvisibilityautostatechange',e=>{if(e.target.id==='lazy'&&!e.skipped)__reveals++;},true);
    globalThis.chrome={runtime:{getURL:p=>`http://lazy.test/${p}`,sendMessage:async()=>{},onMessage:{addListener:()=>{}}},storage:{sync:{get:async()=>({enabled:true,layoutRepair:true,scope:'all',textScale:110,lineHeight:1.6,letterSpacing:.02})},onChanged:{addListener:f=>__listeners.push(f)}}};
   });
-  for(const name of ['settings','protection','adaptive-controls','adaptive-layout','repair'])await page.addScriptTag({path:resolve(`src/${name}.js`)});
+  for(const name of ['settings','protection','rules','adaptive-controls','adaptive-layout','repair'])await page.addScriptTag({path:resolve(`src/${name}.js`)});
   await page.evaluate(()=>{const create=LexendLayout.create;globalThis.LexendLayout={create:options=>{const controller=create(options);return{...controller,capture:(...args)=>{__captureCount++;return controller.capture(...args);}};}};});
   await page.addScriptTag({path:resolve('src/content.js')});
   await page.evaluate(()=>document.fonts.ready);await page.waitForTimeout(250);

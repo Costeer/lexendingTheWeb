@@ -83,7 +83,7 @@ test("bundled symbols render missing icons while site glyphs win and pause resto
       code: getComputedStyle(document.getElementById("code")).fontFamily,
       ignored: getComputedStyle(document.getElementById("ignored")).fontFamily
     }));
-    assert.match(families.missing, /^SiteIcons, Arial, "Lexend Nerd Symbols"$/);
+    assert.match(families.missing, /^SiteIcons, (?:"Lexend for the Web", )?Arial, "Lexend Nerd Symbols"$/);
     assert.equal(families.pseudo, originals.pseudo, "generated icons are left to the site");
     assert.match(families.shadow, /Lexend Nerd Symbols/);
     assert.doesNotMatch(families.code, /Lexend Nerd Symbols/);

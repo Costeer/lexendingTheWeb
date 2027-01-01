@@ -629,7 +629,11 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
     for (const root of allRoots()) installBoundaries(root);
   };
   // Fonts that no stylesheet sets: inline styles and <font face>.
-  const inlineFonts = '[style*="font" i],font[face]';
+  const inlineFonts = (root) => {
+    const styled = root.querySelectorAll("[style]"), fonts = root.querySelectorAll("font");
+    // Reading an attribute costs more here than in the browser's own search.
+    return [...styled.length > 50 ? root.querySelectorAll('[style*="font" i]') : [...styled].filter((element) => /font/i.test(element.getAttribute("style"))), ...fonts];
+  };
   const convertInline = (element) => {
     const style = element.style, inline = style?.fontFamily;
     let family = inline || (element.localName === "font" ? element.getAttribute("face") : "");
@@ -648,15 +652,15 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
     element.setAttribute(FAMILY, id);
     if (important) for (const [name, value] of declarationsById.get(id)) override(element, name, value);
   };
-  const connected = '[style*="font" i],font[face],style,[data-lexend]';
+  const addedParts = '[style*="font" i],font[face],style,[data-lexend]';
   let components = false;
   // What a new part of the page contains that its stylesheets do not cover.
   const convertPart = (top) => {
     if (top.nodeType === 1) convertElement(top);
     if (!top.firstElementChild) return;
-    for (const element of top.querySelectorAll(connected)) convertElement(element);
+    for (const element of top.querySelectorAll(addedParts)) convertElement(element);
     if (components) for (const element of top.querySelectorAll("*")) if (element.shadowRoot) convertRoot(element.shadowRoot);
-    for (const counter of counters(top)) counter.setAttribute(NATIVE, "counter");
+    protectCounters(top);
   };
   const convertElement = (element) => {
     if (element.localName === "style") { if (!element.id.startsWith("lexend-the-web-") && rules.convertSheet(element.sheet)) sheetsConverted(); }
@@ -720,20 +724,26 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
   const finishRules = () => {
     convertSheets();
     observe(document);
-    convertPart(document);
-    findComponents();
+    for (const element of inlineFonts(document)) convertInline(element);
+    protectCounters(document);
+    // Scripts that define or attach a component announce it, and markup shows
+    // it in names and slots. Without either, one can only be a plain element
+    // that came with a shadow tree, which is rare enough to look for later.
+    if (components || document.querySelector(":not(:defined),[slot]")) convertComponents();
+    else (globalThis.requestIdleCallback ?? setTimeout)(() => { if (rules && !components) convertComponents(plainHosts); });
     discardOwnRecords();
   };
-  // Scripts that attach a component announce it. One that came with the
-  // document has to be looked for, which can wait until the page is quiet.
-  const findComponents = () => {
-    const look = () => {
-      if (!rules) return;
-      for (const element of document.getElementsByTagName("*")) if (element.shadowRoot) convertRoot(element.shadowRoot);
-      discardOwnRecords();
-    };
-    if (components || document.querySelector(":not(:defined),[slot]")) look();
-    else (globalThis.requestIdleCallback ?? setTimeout)(look);
+  const plainHosts = "article,aside,blockquote,div,footer,h1,h2,h3,h4,h5,h6,header,main,nav,p,section,span";
+  const convertComponents = (hosts = "*") => {
+    for (const element of document.querySelectorAll(hosts)) if (element.shadowRoot && !rootSheets.has(element.shadowRoot)) convertRoot(element.shadowRoot);
+    discardOwnRecords();
+  };
+  // Lines are only as high as their font where no rule sets their height.
+  // Buttons never inherit one.
+  let inheritsLines = null;
+  const protectCounters = (top) => {
+    if (inheritsLines === null || rules.normalLines()) inheritsLines = !rules.normalLines() && document.body && getComputedStyle(document.body).lineHeight !== "normal";
+    for (const counter of counters(top, inheritsLines ? "button :nth-child(5)" : ":nth-child(5)")) counter.setAttribute(NATIVE, "counter");
   };
   // While the document loads, stylesheets are converted before a frame can
   // show text in them. Records for every parsed node would cost more than
@@ -752,7 +762,8 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
         convertSheets([document]);
         const started = performance.now();
         if (started < resting) return;
-        for (const element of document.querySelectorAll(inlineFonts)) convertInline(element);
+        for (const element of inlineFonts(document)) convertInline(element);
+        if (components || document.querySelector(":not(:defined)")) convertComponents();
         // Never spend more than about a tenth of the loading time looking.
         const ended = performance.now();
         resting = ended + (ended - started) * 10;
@@ -778,6 +789,7 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
     rules.restore();
     rules = null;
     pseudoElements = "";
+    inheritsLines = null;
     for (const root of allRoots()) {
       root.removeEventListener("load", sheetLoaded, true);
       for (const counter of root.querySelectorAll(`[${NATIVE}]`)) counter.removeAttribute(NATIVE);

@@ -62,6 +62,8 @@
       adopted();
     } });
   }
+  let defined = false;
+  patch(CustomElementRegistry.prototype, "define", () => { if (!defined) { defined = true; announce(document, "component"); } });
   // Markup with components in it is parsed into them without attachShadow.
   patch(Element.prototype, "setHTMLUnsafe", () => announce(document, "component"));
   patch(ShadowRoot.prototype, "setHTMLUnsafe", () => announce(document, "component"));

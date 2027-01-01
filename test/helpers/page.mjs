@@ -5,9 +5,12 @@ const origin = "http://lexend-page.test";
 
 // Runs the unmodified content scripts in a controlled page. Repair is loaded
 // the way the extension loads it, through a dynamic import, unless a test asks
-// for `eager` to wrap or instrument its modules first.
-export const openPage = async (browser, html, { settings = {}, before, beforeContent, viewport, eager, transform } = {}) => {
+// for `eager` to wrap or instrument its modules first. `engine: "elements"`
+// tests the conversion of elements that pages get whose rules are unreadable.
+export const openPage = async (browser, html, { settings = {}, before, beforeContent, viewport, eager, transform, engine = process.env.LEXEND_TEST_ENGINE } = {}) => {
   const page = await browser.newPage(viewport ? { viewport } : {});
+  // Elements are converted one by one where rules cannot say it all.
+  if (engine === "elements") html = html.replace("<style>", "<style>lexend-none{font:var(--none)}</style><style>");
   await page.route(`${origin}/**`, async (route) => {
     const path = new URL(route.request().url()).pathname.slice(1);
     if (!path) return route.fulfill({ body: html, contentType: "text/html" });

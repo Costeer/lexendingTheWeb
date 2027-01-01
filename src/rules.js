@@ -77,6 +77,50 @@ math{${off};${OWN}:math;${UA}:math}
 ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-family:var(${OWN})}}`;
   };
 
+  // ---- Finding rules -----------------------------------------------------
+
+  // Asking a rule for its font makes the browser create objects for it and
+  // parse what it had put off: about a microsecond, times thousands of rules
+  // that style nothing here. The text of a <style> tells where to look for a
+  // fifth of that. Nodes count the rules in a block and point at the hits.
+  const tokens = (words) => new RegExp(`\\\\[^]|/\\*[^]*?\\*/|"(?:[^"\\\\]|\\\\[^])*"|'(?:[^'\\\\]|\\\\[^])*'|url\\([^)]*\\)|@(?:import|layer|namespace)\\b[^{};]*;|[{}]|${words}`, "gi");
+  const fontWords = tokens("font(?:-family)?\\s*:|\\ball\\s*:");
+  const indexText = (text, pattern) => {
+    const top = { count: 0, own: false, hits: new Map() }, stack = [];
+    let node = top;
+    pattern.lastIndex = 0;
+    for (let match; (match = pattern.exec(text));) {
+      const token = match[0], first = token[0];
+      if (first === "{") { stack.push(node); node = { count: 0, own: false, hits: new Map() }; }
+      else if (first === "}") {
+        const outer = stack.pop();
+        if (!outer) return null;
+        if (node.own || node.hits.size) outer.hits.set(outer.count, node);
+        outer.count++;
+        node = outer;
+      } else if (first === "@") {
+        if (/^@import/i.test(token)) node.hits.set(node.count, { count: 0, own: true, hits: new Map() });
+        node.count++;
+      } else if (first !== "\\" && first !== "/" && first !== '"' && first !== "'" && !/^url/i.test(token)) node.own = true;
+    }
+    return stack.length ? null : top;
+  };
+  // Visits the rules that a pattern was found in. Where the browser counts
+  // other rules than the text has, as for invalid ones, it visits all of them.
+  const visitIndexed = (node, rules, visit, visitAll) => {
+    if (node.count !== rules.length) { visitAll(rules); return; }
+    for (const [index, child] of node.hits) {
+      const rule = rules[index];
+      if (child.own && !child.count) visit(rule);
+      else if (child.own) visitAll([rule]);
+      else if (rule.cssRules) visitIndexed(child, rule.cssRules, visit, visitAll);
+    }
+  };
+  const textOf = (sheet) => {
+    const owner = sheet.ownerNode;
+    return owner?.localName === "style" ? owner.textContent : "";
+  };
+
   // ---- Converting stylesheets --------------------------------------------
 
   const pseudoElement = /::(?!slotted|part)[\w-]+|:(?:before|after|first-line|first-letter)\b/i;
@@ -87,7 +131,8 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
     let lengths = new WeakMap();
     // Variables that fonts are read from, and the values rules give them.
     const fontVariables = new Map();
-    let uncertain = false;
+    // Whether some text takes its line height from its font.
+    let normalLines = false;
 
     const set = (style, name, value, priority) => style.setProperty(name, value, priority);
     // The page's own text for pseudo-elements keeps its font. Rules that style
@@ -105,25 +150,28 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
       if (family === "initial") family = initial;
       const names = variablesIn(family);
       let declarations = declarationsFor(family);
-      for (const name of names) if (!fontVariables.has(name)) { fontVariables.set(name, new Set()); uncertain = true; }
+      for (const name of names) if (!fontVariables.has(name)) fontVariables.set(name, new Set());
       // A variable can hold an icon or code font in one place and not in
       // another. The rule that sets it then says so in a variable of its own.
       if (names.length && kindOf(family) === "text") {
         const on = names.reduceRight((rest, name) => `var(${OFF}${name},${rest})`, `var(${ON},)`);
         declarations = [["font-family", convertedFamily(family, "text", on)], [OWN, family]];
       }
+      if (!normalLines && kindOf(family) !== "code" && style.lineHeight === "normal") normalLines = true;
       converted.set(rule, { family: style.fontFamily, priority });
       for (const [name, value] of declarations) set(style, name, value, priority);
     };
+    let stopped = false;
     const convertRules = (rules) => {
       for (const rule of rules) {
+        if (stopped) return;
         // Style rules, and declarations that follow a nested rule.
         const type = rule.type, style = type < 2 ? rule.style : null;
         if (style) {
           const family = style.fontFamily;
           if (family) { if (!family.includes(`var(${INHERIT}`) && !family.includes(`var(${UA}`) && !style.getPropertyValue(OWN)) convertRule(rule, style, family); }
           // `font: var(--title)` hides its family in a list of other values.
-          else if (style.font) { unsupported("font shorthand"); return; }
+          else if (style.font) { stopped = true; unsupported("font shorthand"); return; }
         } else if (rule.styleSheet) { convertSheet(rule.styleSheet); continue; }
         if (rule.cssRules?.length) convertRules(rule.cssRules);
       }
@@ -139,7 +187,9 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
         return false;
       }
       if (!again && lengths.get(sheet) === rules.length) return false;
-      convertRules(rules);
+      const text = again ? "" : textOf(sheet), index = text && indexText(text, fontWords);
+      if (index) visitIndexed(index, rules, (rule) => convertRules([rule]), convertRules);
+      else convertRules(rules);
       lengths.set(sheet, rules.length);
       return true;
     };
@@ -173,7 +223,6 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
     // Called after stylesheets changed. Most pages use no variables for fonts.
     const resolveVariables = (sheets) => {
       if (!fontVariables.size) return;
-      uncertain = false;
       const setters = [];
       for (let names = [...fontVariables.keys()]; names.length;) {
         const next = new Set();
@@ -181,7 +230,8 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
           let rules;
           try { rules = sheet.cssRules; } catch { continue; }
           if (sheet.ownerNode?.id?.startsWith("lexend-the-web-")) continue;
-          everyRule(rules, (rule) => {
+          const text = textOf(sheet), index = text && indexText(text, tokens(names.map((name) => `${name.replace(/[^\w-]/g, "\\$&")}\\s*:`).join("|")));
+          const visit = (rule) => {
             for (const name of names) {
               const value = rule.style.getPropertyValue(name);
               if (!value) continue;
@@ -189,7 +239,9 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
               setters.push({ rule, name, value });
               for (const inner of variablesIn(value)) if (!fontVariables.has(inner)) { fontVariables.set(inner, new Set()); next.add(inner); }
             }
-          });
+          };
+          if (index) visitIndexed(index, rules, (rule) => everyRule([rule], visit), (all) => everyRule(all, visit));
+          else everyRule(rules, visit);
         }
         names = [...next];
       }
@@ -197,7 +249,8 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
       for (const { rule, name, value } of setters) {
         if (!mixed.has(name)) continue;
         const key = OFF + name, next = special(value) ? " " : "initial";
-        if (rule.style.getPropertyValue(key).trim() === next.trim() && rule.style.getPropertyPriority(key) === rule.style.getPropertyPriority(name)) continue;
+        // An empty value reads the same as none.
+        if (rule.style.cssText.includes(`${key}:`) && rule.style.getPropertyValue(key).trim() === next.trim() && rule.style.getPropertyPriority(key) === rule.style.getPropertyPriority(name)) continue;
         if (!converted.has(rule)) converted.set(rule, null);
         set(rule.style, key, next, rule.style.getPropertyPriority(name));
       }
@@ -218,8 +271,9 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
       lengths = new WeakMap();
       fontVariables.clear();
       generated.clear();
+      stopped = normalLines = false;
     };
-    return Object.freeze({ convertSheet, convertInserted, resolveVariables, restore, generated: () => [...generated].join(), variables: () => fontVariables });
+    return Object.freeze({ convertSheet, convertInserted, resolveVariables, restore, generated: () => [...generated].join(), variables: () => fontVariables, normalLines: () => normalLines });
   };
 
   globalThis.LexendRules = Object.freeze({ create, staticCss, declarationsFor, kindOf, iconFont, codeFont, LEXEND, SYMBOLS, NATIVE, OWN, ON, GLYPHS, OFF });
