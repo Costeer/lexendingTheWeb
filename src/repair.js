@@ -261,7 +261,7 @@
       const started = now(), scrolling = beyond();
       let failure = null;
       measuring = true;
-      try {
+      try { layout.collecting(() => {
         const roots = engine.roots();
         attach(roots);
         for (const [frame, state] of resizedFrames) if (!framePainted(frame, state)) restoreFrame(frame);
@@ -300,7 +300,7 @@
         if (painted.length) layout.repaint(within({ branches: new Set(painted), around: whole.around, nested: whole.nested, everything: whole.everything }));
         for (const element of scrolled) offsets.set(element, { left: element.scrollLeft, top: element.scrollTop });
         notifyFrameRequirement();
-      } catch (error) { failure = error; wide = true; }
+      }); } catch (error) { failure = error; wide = true; }
       finally {
         measuring = false;
         engine.discard();

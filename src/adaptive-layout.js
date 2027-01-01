@@ -74,8 +74,8 @@
   const hangulTokens = (element) => {
     const result = [];
     for (const node of element.childNodes) {
-      if (node.nodeType !== Node.TEXT_NODE || node.textContent.length > 500 || !/\p{Script=Hangul}/u.test(node.textContent)) continue;
-      for (const match of node.textContent.matchAll(/\S+/gu)) {
+      if (node.nodeType !== Node.TEXT_NODE || node.length > 500 || !/\p{Script=Hangul}/u.test(node.data)) continue;
+      for (const match of node.data.matchAll(/\S+/gu)) {
         const range = document.createRange();
         range.setStart(node, match.index); range.setEnd(node, match.index + match[0].length);
         const fragments = [...range.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
@@ -93,7 +93,7 @@
     const texts = textRects(element);
     // Another font leaves most of an element's style as it was.
     if (native) return { ...native, box, texts, text: bounds(texts), scrollWidth: element.scrollWidth, scrollHeight: element.scrollHeight,
-      clientWidth: element.clientWidth, clientHeight: element.clientHeight, font: style.font, hangulTokens: hangulTokens(element),
+      clientWidth: element.clientWidth, clientHeight: element.clientHeight, font: style.font, hangulTokens: native.hangulTokens.length ? hangulTokens(element) : [],
       authoredTop: undefined, authoredHeight: undefined, contentBounds: undefined };
     return {
       box, texts, text: bounds(texts), scrollWidth: element.scrollWidth, scrollHeight: element.scrollHeight,
@@ -110,8 +110,21 @@
       textOverflow: style.textOverflow, transform: style.transform, hangulTokens: hangulTokens(element)
     };
   };
+  // A pass asks for the same text several times, and changes none of it.
+  let collected = null;
   const textElementsIn = (root) => {
-    const elements = new Set(), windows = new WeakMap();
+    if (!collected) return collectText(root, new WeakMap());
+    if (!collected.texts.has(root)) collected.texts.set(root, collectText(root, collected.windows));
+    return collected.texts.get(root);
+  };
+  const collecting = (callback) => {
+    const previous = collected;
+    collected = { texts: new Map(), windows: new WeakMap() };
+    try { return callback(); }
+    finally { collected = previous; }
+  };
+  const collectText = (root, windows) => {
+    const elements = new Set();
     const add = (element) => {
       if (element && !elements.has(element) && !protection.protected(element) && !protection.rolling(element, windows)) elements.add(element);
     };
@@ -1957,7 +1970,7 @@
       finally { pristine = false; }
       if (region) remember(region);
     });
-    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, releaseCopies, release, compare, resized, grewFreely, forgetPaint, forget, entangled, repaint,
+    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, releaseCopies, release, collecting, compare, resized, grewFreely, forgetPaint, forget, entangled, repaint,
       refresh: (roots) => { capture(roots); repair(); } });
   };
 
