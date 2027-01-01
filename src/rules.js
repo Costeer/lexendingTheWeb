@@ -88,11 +88,15 @@
   // A variable can hold an icon or code font in one place and not in another.
   // The rule that sets it then says so in variables of its own: an empty one
   // for a code font, and for an icon font another one and the font's name.
-  const unless = (names, value, marks = [OFF]) => marks.flatMap((mark) => names.map((name) => mark + name))
-    .reduceRight((rest, name) => `var(${name}${rest === null ? "" : `,${rest}`})`, value);
-  const iconsIn = (names) => names.map((name) => `var(${ICON}${name},)`).join(" ");
-  const conditional = (family, names) => [["font-family", `${iconsIn(names)} ${unless(names, `var(${ON},)`)} ${family} ${unless(names, `var(${GLYPHS},)`)}`],
-    [OWN, family], [KIND, unless(names, null, [OFF, ICONIC])]];
+  const unless = (names, value, mark = OFF) => names.reduceRight((rest, name) => `var(${mark}${name}${rest === null ? "" : `,${rest}`})`, value);
+  // Only an icon font that comes first is one. After others it fills gaps.
+  const first = (family) => variablesIn(split(family)[0]);
+  const iconsIn = (family) => first(family).map((name) => `var(${ICON}${name},)`).join(" ");
+  const iconicIn = (family) => first(family).length ? unless(first(family), null, ICONIC) : null;
+  const conditional = (family, names) => [["font-family", `${iconsIn(family)} ${unless(names, `var(${ON},)`)} ${family} ${unless(names, `var(${GLYPHS},)`)}`],
+    [OWN, family], [KIND, unless(names, iconicIn(family))]];
+  // Pages have variables that start with `--lexend-` too.
+  const convertedFont = /var\(--lexend-(?:on|glyphs),\)/, ownVariable = /^--lexend-(?:own$|kind$|(?:off|icon|iconic)--)/;
   // `all` hides the priority of what it sets from Chrome.
   const priorityOf = (style) => style.getPropertyPriority("font-family") || style.getPropertyPriority("all");
   // `font: var(--title)` hides its family in a list of other values, and the
@@ -110,7 +114,7 @@
 ${controls}{${OWN}:${control};${KIND}:initial;font-family:${lexend(control)}}
 ${code}{${off};${OWN}:monospace;${KIND}: }
 math{${off};${OWN}:math;${KIND}: }
-${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-family:var(${OWN},${text})}}
+${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-family:var(${OWN},${text})}svg[font-family]{font-family:revert-layer}}
 ${extra.pseudo ? `@property ${GENERATED}{syntax:"*";inherits:false}${extra.pseudo}{${GENERATED}: }` : ""}
 ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${controls}{${UA}:${lexend(control)}}${code},textarea{${UA}:monospace}math{${UA}:math}}` : ""}`;
   };
@@ -247,9 +251,11 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
       if (family.includes("var(")) weigh(family);
       return declarationsFor(family, initial);
     };
-    const convertRule = (rule, style, family) => {
+    const convertRule = (rule, style, before) => {
       const selector = selectorOf(rule);
-      let both = false;
+      let both = false, family = before;
+      // Without a value for its variable, the root has no font to inherit.
+      if (split(selector).some((item) => /^(?:html|:root|\*)[^\s>+~]*$/i.test(item))) family = family.replace(/var\(\s*(--[^\s,)]+)\s*\)/g, `var($1,${initial})`);
       if (pseudoElement.test(selector)) {
         const selectors = split(selector), pseudo = selectors.filter((item) => pseudoElement.test(item));
         if (pseudo.length === selectors.length) return;
@@ -262,21 +268,21 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
       important ||= priority === "important";
       if (both) declarations[0][1] = declarations[0][1].replace(/var\(--lexend-(?:on|glyphs|icon--[^,]+),\)/g, `var(${GENERATED},$&)`);
       for (const [name, value] of declarations) style.setProperty(name, value, priority);
-      converted.set(rule, { family, priority, applied: style.fontFamily });
+      converted.set(rule, { family: before, priority, applied: style.fontFamily });
     };
     const convertRules = (rules) => everyRule(rules, (rule) => {
       if (stopped) return;
       const style = rule.style;
       let family = style.fontFamily;
       if (!family) {
-        if (hidesFont(style)) stop("font shorthand");
+        if (hidesFont(style)) { if (!split(selectorOf(rule)).every((item) => pseudoElement.test(item))) stop("font shorthand"); }
         // A script took the font out again.
         else if (converted.delete(rule)) for (const name of [OWN, KIND]) style.removeProperty(name);
         return;
       }
       if (converted.get(rule)?.applied === family) return;
       // Copied from a converted rule, or left by this extension's last version.
-      if (family.includes("var(--lexend-")) family = authored(style);
+      if (convertedFont.test(family)) family = authored(style);
       convertRule(rule, style, family);
     }, (sheet, rule) => { importing.add(rule.parentStyleSheet); convertSheet(sheet, true); });
     // Returns whether anything was new.
@@ -332,7 +338,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
     const companionsFor = (name, value) => {
       const inner = variablesIn(value), kind = kindOf(value), all = /^(?:inherit|unset|revert)$/.test(value) ? "inherit" : kind === "text" && inner.length ? null : "initial";
       const list = [[OFF + name, kind === "code" ? " " : all ?? unless(inner, null)]];
-      if (iconic) list.push([ICON + name, kind === "icon" ? `${split(value)[0]},` : all ?? iconsIn(inner)], [ICONIC + name, kind === "icon" ? " " : all ?? unless(inner, null, [ICONIC])]);
+      if (iconic) list.push([ICON + name, kind === "icon" ? `${split(value)[0]},` : all ?? (iconsIn(value) || "initial")], [ICONIC + name, kind === "icon" ? " " : all ?? iconicIn(value) ?? "initial"]);
       return list;
     };
     const notice = (name, value) => {
@@ -384,6 +390,8 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
         }
       }
     };
+    // Whether a font needs a variable that nobody sets.
+    const lacking = () => [...weighed].some((value) => [...value.matchAll(/var\(\s*(--[^\s,)]+)\s*\)/g)].some(([, name]) => ![texts, codes, aliases].some((set) => set.has(name))));
     let companions = new WeakMap();
     // Inline styles set variables too. What has to be said beside one.
     const offsFor = (style) => {
@@ -414,7 +422,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
         });
       } catch { /* Unreadable, so never converted. */ }
     };
-    return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, declare, names, imports: (sheet) => importing.has(sheet), constructed: () => constructed.map((sheet) => sheet.deref()).filter(Boolean), unsettled: () => grew || unweighed, revision: () => [names.size, mixed, important].join(),
+    return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, declare, names, lacking, imports: (sheet) => importing.has(sheet), constructed: () => constructed.map((sheet) => sheet.deref()).filter(Boolean), unsettled: () => grew || unweighed, revision: () => [names.size, mixed, iconic, important].join(),
       important: () => important, extra: () => ({ pseudo: [...generated].join(), reverts }) });
   };
 
@@ -444,5 +452,5 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
     get focusWithin() { return mentions(sheets, ":focus-within"); }
   });
 
-  globalThis.LexendRules = Object.freeze({ create, survey, noteScripted, authored, priorityOf, hidesFont, staticCss, iconFont, codeFont, LEXEND, SYMBOLS, NATIVE, OWN, KIND });
+  globalThis.LexendRules = Object.freeze({ create, survey, noteScripted, authored, priorityOf, hidesFont, staticCss, iconFont, codeFont, convertedFont, ownVariable, LEXEND, SYMBOLS, NATIVE });
 })();

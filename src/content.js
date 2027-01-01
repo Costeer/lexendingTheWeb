@@ -23,7 +23,7 @@
   const extension = globalThis.browser ?? globalThis.chrome;
   const settingsApi = globalThis.LexendSettings;
   const { editorSelector, semanticSelector, editorDocument, editorOwned, rolling, counters } = globalThis.LexendProtection;
-  const { iconFont, codeFont, LEXEND, SYMBOLS, NATIVE, authored, priorityOf, hidesFont } = globalThis.LexendRules;
+  const { iconFont, codeFont, convertedFont, ownVariable, LEXEND, SYMBOLS, NATIVE, authored, priorityOf, hidesFont } = globalThis.LexendRules;
 
   const FAMILY = "data-lexend";
   const METRICS = "data-lexend-text";
@@ -444,7 +444,7 @@
   // This branch became part of an editor, together with any shadow trees.
   const surrender = (element) => {
     strip(element);
-    for (const counter of rules ? element.querySelectorAll(`[${NATIVE}]`) : []) counter.removeAttribute(NATIVE);
+    for (const counter of rules ? [element, ...element.querySelectorAll(`[${NATIVE}]`)] : []) counter.removeAttribute(NATIVE);
     rootsWithin(element).forEach(releaseRoot);
   };
 
@@ -712,11 +712,11 @@
     if (!inlineOverrides.has(element) && text.includes("--lexend-")) {
       // A copy of an element whose inline style we had to change.
       ownStyles.add(element);
-      if (style.fontFamily.includes("var(--lexend-")) style.setProperty("font-family", authored(style), priorityOf(style));
-      for (const name of [...style]) if (name.startsWith("--lexend-")) style.removeProperty(name);
+      if (convertedFont.test(style.fontFamily)) style.setProperty("font-family", authored(style), priorityOf(style));
+      for (const name of [...style]) if (ownVariable.test(name)) style.removeProperty(name);
     }
     // Editors save what is inside them, so nothing is written there.
-    if (editorOwned(element)) return element.hasAttribute(FAMILY) ? [element, []] : null;
+    if (editorOwned(element)) { watchEditors(); return element.hasAttribute(FAMILY) ? [element, []] : null; }
     const inline = own?.value ?? style?.fontFamily ?? "", priority = own?.priority ?? (style ? priorityOf(style) : "");
     if (!inline && style && hidesFont(style)) { giveUp("font shorthand"); return null; }
     let family = inline || (font ? element.getAttribute("face") ?? "" : "");
@@ -755,7 +755,7 @@
   };
   const convertRoot = (root) => {
     components = true;
-    if (editorOwned(root.host)) return;
+    if (editorOwned(root.host)) { watchEditors(); if (rootSheets.has(root)) surrender(root.host); return; }
     // A component that is moved or put back gets new, unconverted stylesheets.
     if (!registerRoot(root) && rootSheets.get(root)[FAMILY]?.style.sheet) renewRules(root);
     else installBoundaries(root);
@@ -818,6 +818,9 @@
     observe(document);
     convertInline(inlineFonts(document));
     protectCounters(counters(document));
+    // A heading or an editor whose font is missing takes the one around it.
+    if (rules.lacking() && [...document.querySelectorAll(`${effective.scope === "all" ? "" : `${headingSelector},`}${semanticSelector},${editorSelector}`)]
+      .some((element) => getComputedStyle(element).fontFamily.startsWith(LEXEND))) giveUp("missing variable");
     // Scripts that define or attach a component announce it, and markup shows
     // it in names and slots. Without either, one can only be a plain element
     // that came with a shadow tree, which is rare enough to look for later.
@@ -837,7 +840,7 @@
     for (const element of document.querySelectorAll(hosts)) if (element.shadowRoot && !rootSheets.has(element.shadowRoot)) convertRoot(element.shadowRoot);
     settleRecords();
   };
-  const protectCounters = (found) => { if (found.length) watchEditors(); for (const counter of found) if (!editorOwned(counter)) counter.setAttribute(NATIVE, "counter"); };
+  const protectCounters = (found) => { if (found.size) watchEditors(); for (const counter of found) if (!editorOwned(counter)) counter.setAttribute(NATIVE, "counter"); };
   // While the document loads, stylesheets are converted before a frame can
   // show text in them. Records for every parsed node would cost more than
   // that, so the document is only observed afterwards.
@@ -910,12 +913,14 @@
           continue;
         }
         if (type !== "childList") continue;
+        removed ||= removedNodes.length > 0;
+        // An editor has its components to itself.
+        if (!rootSheets.has(target.getRootNode())) continue;
+        // A component that renders again takes our stylesheet out with the rest.
+        for (const node of removedNodes) if (node.id === STYLE_IDS[FAMILY] && rootSheets.has(target) && target.isConnected && !rootSheets.get(target)[FAMILY]?.style.isConnected) installBoundaries(target);
         if (target.localName === "style") { if (rules.convertSheet(target.sheet, true)) sheetsConverted(); continue; }
         for (const node of addedNodes) if (node.nodeType === 1 && node.isConnected) convertPart(node);
         if (addedNodes.length && target.childElementCount >= 5) protectCounters(counters(target, true));
-        removed ||= removedNodes.length > 0;
-        // A component that renders again takes our stylesheet out with the rest.
-        for (const node of removedNodes) if (node.id === STYLE_IDS[FAMILY] && rootSheets.has(target) && target.isConnected && !rootSheets.get(target)[FAMILY]?.style.isConnected) installBoundaries(target);
       }
       // The page removed our stylesheets, or everything.
       if (removed && !(rootSheets.get(document)?.[FAMILY]?.style.isConnected && document.getElementById(FONT_STYLE_ID))) convertByRules();
@@ -1458,6 +1463,7 @@
       const target = record.target;
       if (record.type === "childList") {
         if (target.localName === "style") { if (target.isConnected) stylesheetChanged(target.sheet); continue; }
+        if (target === document) listen();
         for (const node of record.addedNodes) {
           if (node.nodeType === 1) {
             incoming.add(node);

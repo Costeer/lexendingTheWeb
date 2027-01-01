@@ -403,7 +403,7 @@ test("a component that renders again keeps its headings, controls and editors", 
     const families = await page.evaluate(async () => {
       const root = document.querySelector("#host").attachShadow({ mode: "open" });
       for (let render = 0; render < 3; render++) {
-        root.innerHTML = '<button>Go</button><p>Text</p><h2>Title</h2><div contenteditable="true">Draft</div>';
+        root.innerHTML = '<button>Go</button><p style="font-family:Georgia">Text</p><h2>Title</h2><div contenteditable="true">Draft</div>';
         await new Promise((done) => setTimeout(done, 50));
       }
       return ["button", "p", "h2", "div"].map((selector) => __family(selector, root));
@@ -434,6 +434,25 @@ test("a variable set inline follows the page's own priorities, and leaves nothin
     await lexend(page, "#gone p");
   }));
 
+test("a font from a variable that nobody sets falls back as it did", async () => {
+  await using(`<!doctype html><style>html,body{font-family:var(--site)}</style><p>Text</p>`, {}, (page) => lexend(page, "p"));
+  await using(`<!doctype html><style>body{font-family:Georgia}h2,div{font-family:var(--none)}</style><h2>Title</h2><div contenteditable="true">Draft</div><p>Text</p>`, { settings: { scope: "body" } }, async (page) => {
+    await page.waitForFunction(() => /^Georgia/.test(__family("h2")) && /^Georgia/.test(__family("div")));
+    await lexend(page, "p");
+  });
+});
+
+test("fonts of drawings, icon fonts that fill gaps and names like our own stay as the page has them", () => using(
+  `<!doctype html><style>:root{--icons:SiteIcons;--lexend-font:"Lexend",Arial}body{font-family:Georgia}.gap{font-family:Arial,var(--icons)}.named{font-family:var(--lexend-font)}</style>
+   <svg font-family="Arial"><text>Data</text></svg><p class="gap">Text</p><p class="gap" id="kept" data-lexend-ignore>Text</p><p class="named">Text</p><p id="inline" style="--lexend-font:Arial;font-family:var(--lexend-font)">Text</p>`, {}, async (page) => {
+    await own(page, { text: "Arial", ".gap": '"Lexend for the Web", Arial, SiteIcons, "Lexend Nerd Symbols"', "#kept": "Arial, SiteIcons" });
+    await lexend(page, ".named", "#inline");
+    await page.evaluate(() => __update({ enabled: false }));
+    await settled(page);
+    await own(page, { ".named": "Lexend, Arial", "#inline": "Arial" });
+    assert.equal(await page.evaluate(() => document.querySelector("#inline").getAttribute("style")), "--lexend-font:Arial;font-family:var(--lexend-font)");
+  }));
+
 test("stylesheets that import others are read once more when those are in", () => using(
   `<!doctype html><style>b{color:red}</style><p>Text</p>`, {}, async (page) => {
     await page.route("**/import/*", async (route) => {
@@ -456,6 +475,13 @@ test("a rewritten document still announces its rules, and a component in an edit
     await page.waitForFunction(() => [__family("p"), __family("p", document.querySelector("#host").shadowRoot)].every((family) => /^"Lexend for the Web", Georgia/.test(family)));
     await page.evaluate(() => { document.querySelector("section").className = "cm-editor"; });
     await page.waitForFunction(() => { const root = document.querySelector("#host").shadowRoot; return !/lexend/.test(root.innerHTML + root.styleSheets[0].cssRules[0].cssText); });
+    const again = await page.evaluate(async () => {
+      const root = document.querySelector("#host").shadowRoot;
+      root.innerHTML = "<style>p{font-family:inherit}</style><p>Text</p>";
+      await new Promise((done) => setTimeout(done, 50));
+      return root.innerHTML + root.styleSheets[0].cssRules[0].cssText;
+    });
+    assert.doesNotMatch(again, /lexend/);
   }));
 
 // Measuring means laying the page out in its own font as well.
@@ -494,6 +520,12 @@ test("text that streams into the padding of its box is repaired", () => repairin
    <div class="box">MMMM MMMM</div><div class="next">Read more</div><div style="height:80px">End</div>`, async (page) => {
     await page.evaluate(() => document.querySelector(".box").firstChild.appendData(" MMMM"));
     await page.waitForFunction(() => document.querySelector(".box").offsetHeight > 88, null, { timeout: 5000 });
+  }));
+
+test("words that stream into a narrow block stay whole", () => repairing(
+  `<!doctype html><style>body{width:600px;font:16px/24px Arial}</style><main><p style="width:140px;word-break:break-all;margin:0">Read the nice </p></main><div style="height:1500px">End</div>`, async (page) => {
+    await page.evaluate(() => document.querySelector("p").insertAdjacentHTML("beforeend", '<a href="#">details</a> now'));
+    await page.waitForFunction(() => document.querySelector("a").getClientRects().length === 1, null, { timeout: 5000 });
   }));
 
 test("new text on a surface of its own colour stays readable", () => repairing(

@@ -51,6 +51,7 @@ const traps = [
   '<div style="display:flex;align-items:center"><button style="font:18px Arial">Submit</button><button style="font:14px Arial;height:26px">More</button></div>',
   `<div style="width:262px;padding:0 52px"><p style="border:4px solid;margin:0">${"Careful typography makes everyday pages easier to read. ".repeat(4)}</p></div>`,
   '<section><div style="width:172px;height:24px;padding:20px;border-bottom:16px solid;line-height:16px">MMMM MMMM MMMM</div></section><div style="height:1500px">End</div>',
+  '<div style="width:172px;height:30px;padding-bottom:16px;line-height:18px">MMMM MMMM MMMM</div><div style="height:1500px">End</div>',
   '<style>html body{color:#fff;background:#111 url(data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=)}</style><section style="width:220px"><p>MMMM MMMM MMMM MMMM</p></section><div style="height:1500px">End</div>'
 ].map((body) => `<!doctype html><style>body{width:600px;font:16px/24px Arial}</style><main>${body}</main>`);
 
