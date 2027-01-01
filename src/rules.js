@@ -100,7 +100,8 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
   const skipped = String.raw`\\[^]|/\*[^]*?\*/|"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|url\(\s*(?!["'\s])[^)]*\)`;
   // Runs up to what ends a selector or statement, and to the next brace.
   const prelude = new RegExp(`(?:[^{};"'\\\\/u]+|${skipped}|[/u])*`, "iy"), body = new RegExp(`(?:[^{}"'\\\\/u]+|${skipped}|[/u])*`, "iy");
-  const plainBody = /[^{}"'\\/(]*\}/y;
+  // Most rules are as simple as this, and need only one look.
+  const plainRule = /[^{}"'\\/@;]*\{[^{}"'\\/(]*\}/y;
   const grouping = /^(?:\s|\/\*[^]*?\*\/)*@(?:media|supports|layer|container|scope|starting-style|(?:-\w+-)?keyframes|-moz-document)\b/i;
   const statement = /^(?:\s|\/\*[^]*?\*\/)*@(?:import|layer|namespace)\b/i;
   const end = (pattern, text, from) => { pattern.lastIndex = from; return pattern.test(text) ? pattern.lastIndex : -1; };
@@ -116,42 +117,40 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
       if (inner.hits.size) node.hits.set(node.count, inner);
       node.count++;
     };
+    const count = (upTo) => {
+      if (found[next] <= upTo) {
+        node.hits.set(node.count, null);
+        while (found[next] <= upTo) next++;
+      }
+      node.count++;
+      return upTo;
+    };
     for (let start = 0; ;) {
+      const plain = end(plainRule, text, start);
+      if (plain > 0) { start = count(plain); continue; }
       let at = end(prelude, text, start);
-      const mark = text[at], isGroup = text.charCodeAt(start) !== 46 && grouping.test(text.slice(start, at));
+      const mark = text[at];
       if (mark === undefined) break;
+      const before = text.slice(start, at);
+      start = at + 1;
       if (mark === "}") {
         if (!outer.length) return null;
         close();
-        start = at + 1;
-        continue;
-      }
-      if (mark === ";") {
-        const counts = statement.test(text.slice(start, at));
-        start = at + 1;
-        if (!counts) continue;
-      } else if (mark === "{" && isGroup) {
+      } else if (mark === ";") {
+        if (statement.test(before)) count(start);
+      } else if (mark !== "{") return null;
+      else if (grouping.test(before)) {
         outer.push(node);
         node = { count: 0, hits: new Map() };
-        start = at + 1;
-        continue;
-      } else if (mark !== "{") return null;
-      else {
-        const plain = end(plainBody, text, at + 1);
-        if (plain > 0) start = plain;
-        else for (let depth = 1, from = at + 1; depth;) {
-          at = end(body, text, from);
+      } else {
+        for (let depth = 1; depth; start = at + 1) {
+          at = end(body, text, start);
           if (text[at] === "{") depth++;
           else if (text[at] === "}") depth--;
           else return null;
-          start = from = at + 1;
         }
+        count(start);
       }
-      if (found[next] <= start) {
-        node.hits.set(node.count, null);
-        while (found[next] <= start) next++;
-      }
-      node.count++;
     }
     while (outer.length) close();
     return node;
