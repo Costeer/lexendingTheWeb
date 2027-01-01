@@ -825,10 +825,10 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
 
   // Reading the viewport forces a layout. That costs nothing before the page
   // has content, and resize events keep it current from then on.
-  let viewport = { width: innerWidth, height: innerHeight };
-  let convertedViewport = viewport;
+  let viewport = null, convertedViewport = null;
   // With repair on, a refresh is only complete once the layout was measured.
   const settledTypography = () => {
+    if (usesMetrics()) viewport ??= { width: innerWidth, height: innerHeight };
     convertedViewport = viewport;
     if (!isRepairActive()) refreshRevision++;
     repair?.refresh();
@@ -1501,11 +1501,36 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
     extension.runtime.sendMessage({ type: "LEXEND_STATE", ...state }).catch(() => {});
   };
 
+  const resized = () => {
+    // Fonts do not depend on the viewport, but authored sizes can.
+    viewport = { width: innerWidth, height: innerHeight };
+    if (!isActive() || editing || parser) return;
+    clearTimeout(resizeTimer);
+    // Browsers also announce sizes that did not change.
+    resizeTimer = setTimeout(() => {
+      // Nor does a phone's address bar sliding away change any font size.
+      if (!isActive() || !usesMetrics() || editing
+          || viewport.width === convertedViewport?.width && Math.abs(viewport.height - convertedViewport.height) < 120) return;
+      refreshAll = true;
+      scheduleFrame();
+    }, 100);
+  };
+  // A window that nothing here depends on should not wake this script.
+  let followsWindow = false;
+  const followWindow = () => {
+    if (followsWindow === usesMetrics()) return;
+    followsWindow = !followsWindow;
+    viewport = null;
+    if (followsWindow) window.addEventListener("resize", resized, { passive: true });
+    else window.removeEventListener("resize", resized);
+  };
+
   const applySettings = (nextSettings) => {
     const previous = effective, typography = settings;
     settings = settingsApi.normalizeSettings(nextSettings);
     effective = settingsApi.resolveSite(settings, getHostname());
     settingsLoaded = true;
+    followWindow();
     editing = editorDocument();
     const active = isActive() && !editing;
     const unchanged = previous?.scope === effective.scope
@@ -1602,20 +1627,6 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
       }
     }, true);
     document.addEventListener("readystatechange", () => { parser?.finish(); });
-    window.addEventListener("resize", () => {
-      viewport = { width: innerWidth, height: innerHeight };
-      // Fonts do not depend on the viewport, but authored sizes can.
-      if (!isActive() || !usesMetrics() || editing || parser) return;
-      clearTimeout(resizeTimer);
-      // Browsers also announce sizes that did not change.
-      resizeTimer = setTimeout(() => {
-        // Nor does a phone's address bar sliding away change any font size.
-        if (!isActive() || !usesMetrics() || editing
-            || viewport.width === convertedViewport.width && Math.abs(viewport.height - convertedViewport.height) < 120) return;
-        refreshAll = true;
-        scheduleFrame();
-      }, 100);
-    }, { passive: true });
 
     try {
       const reconciled = mergeStorageChanges(await extension.storage.sync.get(null), startupChanges);
