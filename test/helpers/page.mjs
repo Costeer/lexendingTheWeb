@@ -34,7 +34,7 @@ export const openPage = async (browser, html, { settings = {}, before, beforeCon
     globalThis.__size = (selector, root = document) => parseFloat(getComputedStyle(root.querySelector(selector)).fontSize);
   }, settings);
   await before?.(page);
-  for (const name of ["shadow-discovery", "settings", "protection", ...eager ? ["adaptive-controls", "adaptive-layout", "repair"] : [], "content"]) {
+  for (const name of ["shadow-discovery", "settings", "protection", "font", "rules", ...eager ? ["adaptive-controls", "adaptive-layout", "repair"] : [], "content"]) {
     if (name === "content") await beforeContent?.(page);
     // By URL, so relative imports resolve next to the script.
     await page.addScriptTag(name === "content" && transform

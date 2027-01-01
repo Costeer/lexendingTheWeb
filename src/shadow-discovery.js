@@ -15,12 +15,65 @@
   const connected = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected").get;
   const rootMode = Object.getOwnPropertyDescriptor(ShadowRoot.prototype, "mode").get;
 
+  // Rules that scripts add to a stylesheet leave no trace in the document. Say
+  // where one that can hold a font was added. Everything else passes through.
+  const NativeCustomEvent = CustomEvent;
+  const test = RegExp.prototype.test;
+  const fonts = /font|(?:^|[{;\s])all\s*:|@import/i;
+  const announce = (target, detail) => {
+    try { apply(dispatch, target, [new NativeCustomEvent("lexend-rule", { detail, bubbles: true, composed: true })]); } catch {}
+  };
+  const getter = (prototype, name) => Object.getOwnPropertyDescriptor(prototype, name)?.get;
+  const ownerOf = getter(StyleSheet.prototype, "ownerNode"), sheetOf = getter(CSSRule.prototype, "parentStyleSheet");
+  // A sheet without an element can be used by any number of trees.
+  let adoptedChanged = false;
+  const adopted = () => {
+    if (adoptedChanged) return;
+    adoptedChanged = true;
+    enqueue(() => { adoptedChanged = false; announce(document, "adopted"); });
+  };
+  const patch = (prototype, name, after) => {
+    const descriptor = prototype && Object.getOwnPropertyDescriptor(prototype, name);
+    if (typeof descriptor?.value !== "function") return;
+    const native = descriptor.value;
+    Object.defineProperty(prototype, name, { ...descriptor, value: { [name](...values) {
+      const result = apply(native, this, values);
+      try { after(this, values, result); } catch { /* The page's own call has succeeded. */ }
+      return result;
+    } }[name] });
+  };
+  const inserted = (sheet, index) => {
+    const owner = sheet && apply(ownerOf, sheet, []);
+    if (owner) announce(owner, index);
+    else adopted();
+  };
+  patch(CSSStyleSheet.prototype, "insertRule", (sheet, [text], index) => { if (apply(test, fonts, [text])) inserted(sheet, index); });
+  patch(CSSStyleSheet.prototype, "addRule", (sheet, [, text]) => { if (apply(test, fonts, [text])) inserted(sheet, null); });
+  for (const prototype of [CSSGroupingRule.prototype, CSSStyleRule.prototype]) {
+    patch(prototype, "insertRule", (rule, [text]) => { if (apply(test, fonts, [text])) inserted(apply(sheetOf, rule, []), null); });
+  }
+  patch(CSSStyleSheet.prototype, "replaceSync", adopted);
+  patch(CSSStyleSheet.prototype, "replace", (sheet, values, done) => { done.then(adopted, () => {}); });
+  for (const prototype of [Document.prototype, ShadowRoot.prototype]) {
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, "adoptedStyleSheets");
+    if (typeof descriptor?.set !== "function") continue;
+    Object.defineProperty(prototype, "adoptedStyleSheets", { ...descriptor, set(value) {
+      apply(descriptor.set, this, [value]);
+      adopted();
+    } });
+  }
+  // Markup with components in it is parsed into them without attachShadow.
+  patch(Element.prototype, "setHTMLUnsafe", () => announce(document, "component"));
+  patch(ShadowRoot.prototype, "setHTMLUnsafe", () => announce(document, "component"));
+  patch(Document, "parseHTMLUnsafe", () => announce(document, "component"));
+
   Object.defineProperty(Element.prototype, "attachShadow", {
     ...descriptor,
     value: function attachShadow(options) {
       const root = apply(original, this, arguments);
       try {
-        if (apply(rootMode, root, []) !== "open" || !apply(connected, this, [])) return root;
+        if (apply(rootMode, root, []) !== "open") return root;
+        if (!apply(connected, this, [])) { announce(document, "component"); return root; }
         // Let the caller populate its new root in the same task. Hosts attached
         // while disconnected are already covered by ordinary insertion events.
         // No root/host collection survives this single microtask.

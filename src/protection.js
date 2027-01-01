@@ -72,7 +72,21 @@
     }
     return false;
   };
-  globalThis.LexendProtection = Object.freeze({ editorSelector, semanticSelector, editorDocument, during, rolling,
+  // Strips whose rows are exactly as high as their font makes them, together
+  // with the signs beside them. In another font they would show other digits.
+  const counters = (root) => {
+    const found = new Set();
+    for (const fifth of root.querySelectorAll(":nth-child(5)")) {
+      if (fifth.firstChild?.nextSibling) continue;
+      const list = fifth.parentElement;
+      if (!list?.parentElement || found.has(list) || !strip(list) || !windowed(list.parentElement)) continue;
+      const row = [...list.children].find((row) => /\p{Nd}/u.test(row.textContent));
+      if (getComputedStyle(row).lineHeight !== "normal") continue;
+      for (const part of list.parentElement.children) if (part === list || part.textContent.length <= 12 || part.childElementCount >= 5 && strip(part)) found.add(part);
+    }
+    return found;
+  };
+  globalThis.LexendProtection = Object.freeze({ counters, editorSelector, semanticSelector, editorDocument, during, rolling,
     editorOwned: (element) => within(element, editorSelector),
     protected: (element) => within(element, `${semanticSelector},${editorSelector}`) });
 })();

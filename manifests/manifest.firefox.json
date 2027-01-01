@@ -52,6 +52,8 @@
       "js": [
         "src/settings.js",
         "src/protection.js",
+        "src/font.js",
+        "src/rules.js",
         "src/adaptive-controls.js",
         "src/adaptive-layout.js",
         "src/repair.js",

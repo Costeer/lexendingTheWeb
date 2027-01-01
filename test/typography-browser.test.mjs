@@ -87,6 +87,7 @@ test("typography preserves protected content and refreshes atomic inherited base
     const baselinePseudo = await page.evaluate(() => __metrics("pseudo", "::before"));
     await page.addScriptTag({ path: resolve("src/settings.js") });
     await page.addScriptTag({ path: resolve("src/protection.js") });
+    await page.addScriptTag({ path: resolve("src/rules.js") });
     await page.addScriptTag({ path: resolve("src/adaptive-controls.js") });
     await page.addScriptTag({ path: resolve("src/adaptive-layout.js") });
     await page.addScriptTag({ path: resolve("src/repair.js") });
@@ -337,7 +338,7 @@ test("already focused repaired panel actions remain visible after typography set
       globalThis.__update=values=>{Object.assign(__settings,values);const changes=Object.fromEntries(Object.entries(values).map(([key,newValue])=>[key,{newValue}]));__listeners.forEach(fn=>fn(changes,"sync"));};
       globalThis.__focusedBounds=()=>{const p=document.querySelector('.panel'),a=document.querySelector('#action'),r=p.getBoundingClientRect(),q=a.getBoundingClientRect();return{repair:p.dataset.lexendLayoutRepair,paneTop:r.top,paneBottom:r.bottom,actionTop:q.top,actionBottom:q.bottom,scrollTop:p.scrollTop,scrollY,focused:document.activeElement===a};};
     });
-    for(const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"])await page.addScriptTag({path:resolve(`src/${name}.js`)});
+    for(const name of ["settings", "protection", "rules", "adaptive-controls", "adaptive-layout", "repair", "content"])await page.addScriptTag({path:resolve(`src/${name}.js`)});
     await page.waitForFunction(()=>/bounded-panel|reachable-scroll/.test(document.querySelector('.panel').dataset.lexendLayoutRepair??""));
     await page.evaluate(()=>{window.scrollTo(0,1500);document.querySelector('#action').focus();});
     await page.waitForTimeout(150);
@@ -388,7 +389,7 @@ test("small cross-origin announcements resize by measured demand and restore", a
         globalThis.chrome={runtime:{id:"frame-test",getURL:p=>`http://frame.test/${p}`,sendMessage:async message=>{if(message.type==="LEXEND_FRAME_REQUIREMENT"){__frameDemandCount++;await __relayFrameRequirement(message.requirement);}else if(message.type==="LEXEND_RECHECK_FRAME_REQUIREMENTS")await __relayFrameRecheck();},onMessage:{addListener:f=>__runtime.push(f)}},storage:{sync:{get:async()=>__settings},onChanged:{addListener:f=>__listeners.push(f)}}};
         globalThis.__update=values=>{Object.assign(__settings,values);const changes=Object.fromEntries(Object.entries(values).map(([key,newValue])=>[key,{newValue}]));__listeners.forEach(fn=>fn(changes,"sync"));};
       });
-      for(const path of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"])await target.addScriptTag({path:resolve(`src/${path}.js`)});
+      for(const path of ["settings", "protection", "rules", "adaptive-controls", "adaptive-layout", "repair", "content"])await target.addScriptTag({path:resolve(`src/${path}.js`)});
     };
     await install(page);
     const child=page.frames().find(frame=>frame.url().startsWith("http://frame.test"));
@@ -747,7 +748,7 @@ test("slotted typography overrides inner important rules and loads exact Latin s
       globalThis.__metrics=id=>{const css=getComputedStyle(document.getElementById(id));return{family:css.fontFamily,size:parseFloat(css.fontSize),line:parseFloat(css.lineHeight),spacing:css.letterSpacing};};
     });
     const before = await page.evaluate(() => ({title:__metrics("title"),body:__metrics("body"),code:__metrics("code"),fallback:document.querySelector("#fallback").textContent}));
-    for (const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"]) await page.addScriptTag({path:resolve(`src/${name}.js`)});
+    for (const name of ["settings", "protection", "rules", "adaptive-controls", "adaptive-layout", "repair", "content"]) await page.addScriptTag({path:resolve(`src/${name}.js`)});
     await page.waitForFunction(() => /Lexend/.test(__metrics("title").family));
     await page.evaluate(() => document.fonts.ready);
     const assertScaled = async (id, size, line) => {
@@ -794,7 +795,7 @@ test("incoming feed text outruns coalesced animation updates and exposes pending
       globalThis.chrome={runtime:{getURL:path=>`http://feed.test/${path}`,sendMessage:async()=>{},onMessage:{addListener:listener=>__runtime.push(listener)}},storage:{sync:{get:async()=>({enabled:true,layoutRepair:true,scope:"all",textScale:110,lineHeight:1.6,letterSpacing:.02})},onChanged:{addListener:()=>{}}}};
       globalThis.__state=()=>{let state;__runtime.forEach(listener=>listener({type:"LEXEND_GET_STATE"},null,value=>state=value));return state;};
     });
-    for(const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"])await page.addScriptTag({path:resolve(`src/${name}.js`)});
+    for(const name of ["settings", "protection", "rules", "adaptive-controls", "adaptive-layout", "repair", "content"])await page.addScriptTag({path:resolve(`src/${name}.js`)});
     await page.waitForFunction(()=>document.querySelector("#feed p").hasAttribute("data-lexend-text")&&__state().pending===false);
     await page.evaluate(()=>document.fonts.ready);
     await page.waitForFunction(()=>__state().pending===false);

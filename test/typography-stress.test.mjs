@@ -49,7 +49,7 @@ test("repeated feed replacement and pause/resume settle within a bounded amount 
       };
       replaceFeed(0);
     });
-    for (const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"]) {
+    for (const name of ["settings", "protection", "rules", "adaptive-controls", "adaptive-layout", "repair", "content"]) {
       const path = resolve(`src/${name}.js`);
       if (name === "content") await page.addScriptTag({ content: instrumentContent(await readFile(path, "utf8")) });
       else await page.addScriptTag({ path });

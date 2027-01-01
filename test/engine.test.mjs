@@ -171,7 +171,7 @@ test("a streaming document is converted while it loads", async () => {
       globalThis.chrome = { runtime: { getURL: (path) => `/${path}`, sendMessage: async () => {}, onMessage: { addListener() {} } },
         storage: { sync: { get: async () => ({ enabled: true, scope: "all" }) }, onChanged: { addListener() {} } } };
     });
-    for (const name of ["settings", "protection", "content"]) await page.addInitScript({ path: `src/${name}.js` });
+    for (const name of ["settings", "protection", "font", "rules", "content"]) await page.addInitScript({ path: `src/${name}.js` });
     await page.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: "commit" });
     await page.waitForFunction(() => document.readyState === "loading" && ["#early", "#own"].every((selector) => {
       const element = document.querySelector(selector);

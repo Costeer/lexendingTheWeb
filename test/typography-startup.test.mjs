@@ -112,7 +112,7 @@ test.after(async () => { await browser?.close(); });
 // Install the shared modules before preparing the stub and instrumenting capture.
 const createContext = browser => browser.newContext().then(async context => {
   await context.addInitScript({ path: resolve("src/settings.js") });
-  for (const name of ["protection", "adaptive-controls", "adaptive-layout", "repair"]) await context.addInitScript({ path: resolve(`src/${name}.js`) });
+  for (const name of ["protection", "rules", "adaptive-controls", "adaptive-layout", "repair"]) await context.addInitScript({ path: resolve(`src/${name}.js`) });
   return context;
 });
 

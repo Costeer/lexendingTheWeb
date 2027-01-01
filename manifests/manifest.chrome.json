@@ -48,6 +48,8 @@
       "js": [
         "src/settings.js",
         "src/protection.js",
+        "src/font.js",
+        "src/rules.js",
         "src/content.js"
       ],
       "run_at": "document_start",

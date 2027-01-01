@@ -31,7 +31,7 @@ const prepare = async (html, { before, inspect = false, layoutRepair = true } = 
     globalThis.__state = () => { let result; runtime.forEach((fn) => fn({ type: "LEXEND_GET_STATE" }, null, (value) => { result = value; })); return result; };
   }, layoutRepair);
   await before?.(page);
-  for (const name of ["shadow-discovery", "settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"]) {
+  for (const name of ["shadow-discovery", "settings", "protection", "rules", "adaptive-controls", "adaptive-layout", "repair", "content"]) {
     let source = await readFile(resolve(`src/${name}.js`), "utf8");
     if (inspect && name === "content") source = instrumentContent(source);
     if (inspect && name === "adaptive-layout") {
