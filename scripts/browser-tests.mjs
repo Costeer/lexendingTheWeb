@@ -307,8 +307,7 @@ try {
     assert.deepEqual(result.siteRules.map((rule) => rule.hostname), ["keep.example"]);
   });
 
-  // Chrome would also want access to every host before it uses the permission.
-  if (browserName === "firefox") await check("registered settings convert a page while it is parsed, except on sites with rules", async () => {
+  await check("registered settings convert a page while it is parsed, except on sites with rules", async () => {
     const parsed = async (expected) => {
       await driver.switchTo().window(websiteTab);
       // The registration follows a change of settings a moment later.

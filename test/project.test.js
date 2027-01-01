@@ -25,9 +25,10 @@ test("browser manifests describe the same extension", async () => {
     assert.deepEqual(chrome[key], firefox[key]);
   }
 
-  assert.deepEqual(chrome.permissions, ["storage"]);
-  assert.deepEqual(firefox.permissions, ["storage", "scripting"]);
-  for (const manifest of [chrome, firefox]) assert.equal(manifest.host_permissions, undefined);
+  for (const manifest of [chrome, firefox]) assert.deepEqual(manifest.permissions, ["storage", "scripting"]);
+  // Chrome ignores registered scripts without it. It reaches no further than the content scripts.
+  assert.deepEqual(chrome.host_permissions, chrome.content_scripts[0].matches);
+  assert.equal(firefox.host_permissions, undefined);
   assert.equal(chrome.options_ui.page, "options.html");
   assert.equal(chrome.commands["toggle-current-site"].suggested_key.default,
     "Ctrl+Shift+L");

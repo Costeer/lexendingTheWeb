@@ -39,9 +39,11 @@ for (const target of targets) {
     throw new Error(`${target}: manifest and package versions differ`);
   }
 
-  // Chrome would also want access to every host before it uses "scripting".
-  const allowed = target === "firefox" ? ["storage", "scripting"] : ["storage"];
-  if (manifest.host_permissions || manifest.permissions.some((permission) => !allowed.includes(permission))) {
+  // "scripting" lets settings arrive with a page. Chrome ignores registered
+  // scripts without host access, so it gets the hosts the content scripts have.
+  const hosts = target === "chrome" ? ["http://*/*", "https://*/*"] : [];
+  if (manifest.permissions.some((permission) => !["storage", "scripting"].includes(permission))
+      || (manifest.host_permissions ?? []).join() !== hosts.join()) {
     throw new Error(`${target}: unexpected extension permission`);
   }
 

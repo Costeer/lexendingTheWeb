@@ -57,6 +57,8 @@ test("sites with rules of their own wait for the settings", async () => {
   assert.deepEqual(background.script().excludeMatches, ["*://paused.test/*"]);
   await background.change({ siteRules: [{ hostname: "example.com", includeSubdomains: true, enabled: false }, { hostname: "other.test", includeSubdomains: false, scope: "all" }] });
   assert.deepEqual(background.script().excludeMatches, ["*://*.example.com/*", "*://other.test/*"]);
+  await background.change({ siteRules: [{ hostname: "[::1]", includeSubdomains: true, enabled: false }] });
+  assert.deepEqual(background.script().excludeMatches, ["*://[::1]/*"], "browsers refuse subdomains of an address");
 });
 
 test("nothing outdated stays registered when the browser refuses a rule", async () => {

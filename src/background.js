@@ -99,13 +99,15 @@
   // are registered says it, and sites with rules of their own are left out.
   // Content scripts still read the settings, and correct what was out of date.
   const EARLY = "early-settings";
+  // An IPv6 address has no subdomains, and browsers refuse a pattern with them.
+  const sitePattern = ({ hostname, includeSubdomains }) => `*://${includeSubdomains && !hostname.startsWith("[") ? "*." : ""}${hostname}/*`;
   const earlyScript = (settings) => {
     if (!settings.enabled || settings.textScale !== 100 || settings.lineHeight > 0 || settings.letterSpacing > 0) return null;
     return {
       id: EARLY,
       js: [...settings.scope === "all" ? ["src/early/headings.js"] : [], ...settings.layoutRepair ? ["src/early/repair.js"] : [], "src/early/ready.js"],
       matches: ["http://*/*", "https://*/*"],
-      excludeMatches: settings.siteRules.map(({ hostname, includeSubdomains }) => `*://${includeSubdomains ? "*." : ""}${hostname}/*`).sort(),
+      excludeMatches: settings.siteRules.map(sitePattern).sort(),
       runAt: "document_start", allFrames: true, persistAcrossSessions: true
     };
   };
