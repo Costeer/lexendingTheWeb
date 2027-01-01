@@ -296,7 +296,7 @@
         if (update && difference.around) { layout.forgetPaint(); difference = layout.compare(region); }
         const { repainted } = difference, whole = region;
         // A frame has to know how high its text was in the page's own font.
-        if (window === window.top) for (const branch of difference.changed) if (layout.isProse(branch, region)) difference.changed.delete(branch);
+        if (window === window.top) for (const branch of difference.changed) if (layout.isProse(branch, region, !engine.resizes())) difference.changed.delete(branch);
         if (difference.changed.size) {
           if (difference.changed.size < region.branches.size && !layout.entangled(region)) {
             region = part(difference.changed);

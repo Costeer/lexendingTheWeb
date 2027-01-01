@@ -18,7 +18,15 @@ const pageFor = (seed) => {
   let calm = true;
   const words = () => Array.from({ length: 1 + Math.floor(next() * pick(3, 12, 40)) }, () => pick("a", "word", "Reading", "MMMM", "incomprehensibilities", "of", chance(0.3) ? "WWWWWWWW" : "wide", "typography,", chance(0.05) ? "https://example.com/a/long/address" : "done.")).join(" ");
   const inline = () => chance(0.3) ? pick(`<b>${words()}</b>`, `<a href="#">${words()}</a>`, `<em>${words()}</em>`, `<code>${words()}</code>`, "<br>") : "";
+  const label = () => Array.from({ length: 1 + Math.floor(next() * 3) }, () => pick("Read", "Save", "MMMM", "more", "incomprehensibilities")).join(" ");
+  const look = (...styles) => `style="${styles.filter(Boolean).join(";")}"`;
+  const control = () => chance(0.3) ? `<input ${pick("value", "placeholder")}="${label()}" ${look(chance(0.3) && `width:${pick(40, 70, 120)}px`)}>`
+    : `<${pick("button", "button", 'a role="button" href="#"')} ${look(chance(0.2) && `width:${pick(50, 80, 120)}px`, chance(0.15) && `height:${pick(20, 30, 44)}px`, chance(0.15) && "white-space:nowrap", chance(0.1) && "overflow:hidden",
+      chance(0.2) && `padding:${pick("0", "4px 12px", "10px 16px 2px")}`, chance(0.2) && `font:${pick("inherit", "14px Arial", "700 18px Georgia")}`, chance(0.1) && "display:flex", chance(0.1) && "line-height:1")}>${label()}</button>`.replace(/(<a [^]*)<\/button>$/, "$1</a>");
+  const row = () => `<div ${look("display:flex", chance(0.5) && `gap:${pick(4, 8)}px`, chance(0.2) && "flex-wrap:wrap", chance(0.2) && `width:${pick(120, 200, 300)}px`, chance(0.15) && "justify-content:space-between", chance(0.2) && "align-items:center", chance(0.1) && `height:${pick(24, 32, 40)}px`)}>${
+    Array.from({ length: 1 + Math.floor(next() * 4) }, () => chance(0.6) ? control() : pick(`<i>${label()}</i>`, `<span>${words()}</span>`, `<div><b>${label()}</b></div>`)).join("")}</div>`;
   const block = (depth) => {
+    if (depth && chance(0.25)) return chance(0.6) ? row() : `<div>${control()} ${chance(0.5) ? control() : ""}</div>`;
     const plain = depth === 0 ? (calm = !chance(rough)) : calm, style = plain ? "" : [chance(0.15) && `width:${pick(90, 160, 240, 380)}px`, chance(0.08) && `height:${pick(20, 24, 48, 96)}px`, chance(0.08) && `overflow:${pick("hidden", "auto")}`,
       chance(0.06) && "white-space:nowrap", chance(0.05) && "text-overflow:ellipsis", chance(0.05) && `display:${pick("flex", "inline-block", "grid")}`, chance(0.06) && `max-height:${pick(30, 60)}px`,
       chance(0.1) && "overflow-wrap:anywhere", chance(0.1) && `font-size:${pick(12, 22, 30, 44)}px`, chance(0.12) && `line-height:${pick("20px", "1.1", "2")}`, chance(0.08) && `background:${pick("#fff", "#eee", "#111")}`,
@@ -39,7 +47,7 @@ test("prose that is not measured needed no repair", async () => {
     const check = async (seed) => {
       const results = [];
       for (const measured of [false, true]) {
-        const page = await openPage(browser, pageFor(seed), { settings: { layoutRepair: true }, eager: true, viewport: { width: 800, height: 500 }, beforeContent: (page) => page.evaluate((measured) => {
+        const page = await openPage(browser, pageFor(seed).replace(/<\w+(?= style="[^"]*height:\d)/g, "$& data-height"), { settings: { layoutRepair: true }, eager: true, viewport: { width: 800, height: 500 }, beforeContent: (page) => page.evaluate((measured) => {
           const create = LexendLayout.create;
           globalThis.__skipped = globalThis.__streamed = 0;
           globalThis.LexendLayout = { create: (options) => {
@@ -62,7 +70,13 @@ test("prose that is not measured needed no repair", async () => {
             await page.waitForTimeout(130);
             await settled(page);
           }
-          results.push(await page.evaluate(() => [...document.querySelectorAll("main,main *")].map((element) => `${element.localName} ${element.getAttribute("style")} ${element.getAttribute("data-lexend-layout-repair")}`)));
+          // Freeing a box without a height of its own changes nothing, so only
+          // its place and size count there.
+          results.push(await page.evaluate(() => [...document.querySelectorAll("main,main *")].map((element) => {
+            const box = element.getBoundingClientRect(), repair = element.getAttribute("data-lexend-layout-repair");
+            const free = !element.hasAttribute("data-height"), style = (element.getAttribute("style") ?? "").replace(free ? /(?:max-)?height: (?:auto|none) !important;/g : /$^/, "").replace(/\s/g, "").replace(/;$/, "");
+            return `${element.localName} ${[box.left, box.top, box.width, box.height].map((value) => Math.round(value * 4) / 4)} ${style} ${free && repair === "expand" ? null : repair}`;
+          })));
           if (!measured) { skipped += await page.evaluate(() => __skipped); streamed += await page.evaluate(() => __streamed); }
         } finally { await page.close(); }
       }

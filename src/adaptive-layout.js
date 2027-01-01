@@ -761,11 +761,37 @@
     // The same goes for plain prose that is seen for the first time: blocks of
     // words above each other, in boxes that hold all of them. Words wrap as
     // the page's author wanted them to, so there is nothing to compare.
+    //
+    // Buttons, fields and rows of them are as safe while sizes are the page's
+    // own. Every repair of one answers to a label that wraps, sticks out or
+    // sits off its middle, or to neighbours that touch, and all of that shows.
+    const comfortable = (element) => {
+      const css = styleFor(element), box = boxFor(element), side = (name) => parseFloat(css[name]) || 0;
+      if (!/^(?:static|relative)$/.test(css.position) || css.cssFloat !== "none" || css.transform !== "none" || css.backgroundImage !== "none"
+          || parseFloat(css.fontSize) > 18 || css.textOverflow !== "clip" || box.left < 0 || box.right > innerWidth
+          || element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1) return false;
+      if (["::before", "::after"].some((name) => !/^(?:none|normal)$/.test(styleFor(element, name).content))) return false;
+      if (element.localName === "input") return true;
+      // Letters taller than their line need more room than the label shows.
+      if (parseFloat(css.lineHeight) < parseFloat(css.fontSize) * 1.25) return false;
+      const text = bounds([element, ...element.getElementsByTagName("*")].flatMap((inner) => directTextRects(inner)));
+      return css.overflowX === "visible" && css.overflowY === "visible" && (!text
+        || text.left >= box.left + side("paddingLeft") + side("borderLeftWidth") - 1 && text.right <= box.right - side("paddingRight") - side("borderRightWidth") + 1
+        && text.top >= box.top - 0.1 && text.bottom <= box.bottom + 0.1 && Math.abs(text.top + text.bottom - box.top - box.bottom) <= 5);
+    };
+    const isRow = (element) => {
+      const css = styleFor(element), children = [...element.children];
+      if (css.display !== "flex" || css.flexDirection !== "row" || children.length > 8 || directTextRects(element).length) return false;
+      const boxes = children.map((child) => boxFor(child)), outer = boxFor(element);
+      return boxes.every((box, index) => box.width > 0 && box.left >= outer.left - 1 && box.right <= outer.right + 1 && box.top >= outer.top - 1 && box.bottom <= outer.bottom + 1
+        && (!index || box.left >= boxes[index - 1].right - 0.5 && box.top < boxes[index - 1].bottom));
+    };
     const proseLimit = 400;
-    const isProse = (branch, region) => withMeasurements(() => {
+    const isProse = (branch, region, controls = false) => withMeasurements(() => {
       if (branch.shadowRoot || [...region.nested].some((root) => region.owner(root.host) === branch)) return false;
       const elements = [branch, ...branch.getElementsByTagName("*")];
-      if (elements.length > proseLimit || branch.matches(unproseSelector) || branch.querySelector(unproseSelector)) return false;
+      const unfit = controls ? unproseSelector : `${unproseSelector},${controlSelector}`;
+      if (elements.length > proseLimit || branch.matches(unfit) || branch.querySelector(unfit)) return false;
       if (/\p{Script=Hangul}/u.test(branch.textContent)) return false;
       const stacked = (element) => {
         const css = styleFor(element);
@@ -780,13 +806,27 @@
         const room = boxFor(block).width - (parseFloat(styleFor(block).paddingLeft) || 0) - (parseFloat(styleFor(block).paddingRight) || 0) - 8;
         return element.textContent.split(/\s+/).every((word) => word.length * size * 0.9 < room);
       };
+      const inRow = new Set();
       for (const element of elements) {
         if (edits.has(element) || !(element instanceof HTMLElement)) return false;
+        const row = controls && !stacked(element) && isRow(element);
+        if (row || inRow.has(element)) for (const child of element.children) inRow.add(child);
+        if (inRow.has(element) && directTextRects(element).length > 1) return false;
         if (protection.protected(element)) { if (styleFor(element).display !== "inline") return false; continue; }
         if (element.localName === "br") continue;
-        if (!stacked(element) || !flows(element, null, true)) return false;
+        if (element.matches(controlSelector)) {
+          if (!comfortable(element) || [element, ...element.getElementsByTagName("*")].some((inner) => directTextRects(inner).length > 1)) return false;
+          continue;
+        }
+        if (!row && !stacked(element) || !flows(element, null, true)) return false;
       }
-      if (!calmAround(branch, (element) => stacked(element) && flows(element, null, true))) return false;
+      // What sticks out of the next branch can lie on this one.
+      const contained = (element) => {
+        if (element.getElementsByTagName("*").length > proseLimit) return false;
+        const box = boxFor(element);
+        return [...textElementsIn(element)].every((inner) => { const text = bounds(directTextRects(inner)); return !text || text.top >= box.top - 1 && text.bottom <= box.bottom + 1; });
+      };
+      if (!calmAround(branch, (element) => stacked(element) && flows(element, null, true) && contained(element))) return false;
       let parent = ancestor(branch);
       for (; parent && parent !== document.body && parent !== document.documentElement; parent = ancestor(parent)) {
         const css = styleFor(parent);
@@ -795,11 +835,12 @@
         if (!flows(parent, null, true) || parent.parentElement !== document.body && !calmAround(parent, (element) => stacked(element) && flows(element, null, true))) return false;
       }
       const texts = [...textElementsIn(branch)];
-      if (!texts.every((element) => holdsWords(element) && !squeezed(element))) return false;
+      if (!texts.every((element) => (element.closest(controlSelector) || holdsWords(element)) && !squeezed(element))) return false;
       accept(branch, texts, elements.filter((element) => !protection.protected(element)));
       return true;
     });
-    const unproseSelector = "img,video,canvas,svg,iframe,object,embed,picture,table,button,input,select,textarea,label,summary,slot,marquee,[role='button'],[contenteditable]";
+    const controlSelector = "button,input,[role='button']";
+    const unproseSelector = "img,video,canvas,svg,iframe,object,embed,picture,table,select,textarea,label,summary,slot,marquee,[contenteditable],input[type]:not([type='text' i],[type='search' i],[type='email' i],[type='url' i],[type='tel' i])";
     // Which branches need another look, and which only changed colours.
     const compare = (region) => withMeasurements(() => {
       const changed = new Set();
