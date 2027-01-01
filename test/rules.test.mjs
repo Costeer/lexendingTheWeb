@@ -388,6 +388,76 @@ test("the embedded font draws exactly what the font file draws", async () => {
   } finally { await page.close(); }
 });
 
+test("a font list that a variable hides is found when the rule sets one of its parts again", async () => {
+  for (const css of ["body{font:16px var(--none,Arial);line-height:1.5}", ":root{--title:16px Arial}body{font:var(--title);font-weight:bold}"]) {
+    await using(`<!doctype html><style>${css}</style><p>Text</p>`, {}, (page) => lexend(page, "p"));
+  }
+  await using(`<!doctype html><p style="font:16px var(--none,Arial);line-height:1.5">Text</p>`, {}, (page) => lexend(page, "p"));
+});
+
+test("many comments in a row take no time", () => using(
+  `<!doctype html><style>body{font:16px Arial}${"/* color: red; */\n".repeat(200)}p{font-family:Georgia}</style><p>Text</p>`, {}, (page) => lexend(page, "p")));
+
+test("a component that renders again keeps its headings, controls and editors", () => using(
+  `<!doctype html><style>body{font:16px Arial}</style><div id="host"></div>`, { settings: { scope: "body" } }, async (page) => {
+    const families = await page.evaluate(async () => {
+      const root = document.querySelector("#host").attachShadow({ mode: "open" });
+      for (let render = 0; render < 3; render++) {
+        root.innerHTML = '<button>Go</button><p>Text</p><h2>Title</h2><div contenteditable="true">Draft</div>';
+        await new Promise((done) => setTimeout(done, 50));
+      }
+      return ["button", "p", "h2", "div"].map((selector) => __family(selector, root));
+    });
+    assert.deepEqual(families.map((family) => LEXEND.test(family)), [true, true, false, false]);
+  }));
+
+test("an icon font in a variable stays first, with text and missing icons after it", () => using(
+  `<!doctype html><style>:root{--icons:SiteIcons,Arial;--alias:var(--icons);--code:monospace}.i{font-family:var(--alias)}.c{font-family:var(--code)}b{font-family:inherit}.t{--icons:Georgia}</style>
+   <p class="i">Text <b>inside</b></p><code></code><p class="c">Code</p><p class="i t" style="--alias:var(--icons)">Text</p>`, {}, async (page) => {
+    await own(page, { ".i": 'SiteIcons, "Lexend for the Web", SiteIcons, Arial, "Lexend Nerd Symbols"', b: "SiteIcons, Arial", ".c": "monospace", ".t": '"Lexend for the Web", Georgia, "Lexend Nerd Symbols"' });
+  }));
+
+test("a variable set inline follows the page's own priorities, and leaves nothing behind", () => using(
+  `<!doctype html><style>p{font-family:var(--face)}#rule{--face:monospace!important}.low{--face:Arial!important}</style>
+   <p id="rule" style="--face:Georgia">Text</p><p id="inline" class="low" style="--face:monospace!important">Text</p>
+   <section id="gone" style="font-family:Georgia;--face:monospace"><p>Text</p></section>
+   <i style="font-family:monospace!important">Code</i><div contenteditable="true"></div>`, {}, async (page) => {
+    await own(page, { "#rule": "monospace", "#inline": "monospace", "#gone p": "monospace" });
+    const editor = await page.evaluate(async () => {
+      document.querySelector("#gone").style.setProperty("--face", "Arial");
+      const editor = document.querySelector("[contenteditable]");
+      for (const element of document.querySelectorAll("#inline,i")) editor.append(element.cloneNode(true));
+      await new Promise((done) => setTimeout(done, 50));
+      return editor.innerHTML;
+    });
+    assert.doesNotMatch(editor, /lexend/);
+    await lexend(page, "#gone p");
+  }));
+
+test("stylesheets that import others are read once more when those are in", () => using(
+  `<!doctype html><style>b{color:red}</style><p>Text</p>`, {}, async (page) => {
+    await page.route("**/import/*", async (route) => {
+      if (route.request().url().endsWith("blocked")) return route.abort();
+      await new Promise((done) => setTimeout(done, 100));
+      await route.fulfill({ contentType: "text/css", body: "p{font-family:Georgia}" });
+    });
+    await page.evaluate(() => document.head.insertAdjacentHTML("beforeend", '<style>@import "/import/blocked";@import "/import/late";</style>'));
+    await page.waitForFunction(() => /^"Lexend for the Web", Georgia/.test(__family("p")));
+  }));
+
+test("a rewritten document still announces its rules, and a component in an editor gets its own back", () => using(
+  `<!doctype html><p>Text</p>`, {}, async (page) => {
+    await page.evaluate(() => { document.open(); document.write('<style>body{font:16px Arial}</style><p>Text</p><section><div id="host"></div></section>'); document.close(); });
+    await page.waitForFunction(() => /^"Lexend/.test(__family("p")));
+    await page.evaluate(() => {
+      [...document.styleSheets].find((sheet) => sheet.cssRules[0].selectorText === "body").insertRule("p{font-family:Georgia}", 1);
+      document.querySelector("#host").attachShadow({ mode: "open" }).innerHTML = "<style>p{font-family:Georgia}</style><p>Text</p>";
+    });
+    await page.waitForFunction(() => [__family("p"), __family("p", document.querySelector("#host").shadowRoot)].every((family) => /^"Lexend for the Web", Georgia/.test(family)));
+    await page.evaluate(() => { document.querySelector("section").className = "cm-editor"; });
+    await page.waitForFunction(() => { const root = document.querySelector("#host").shadowRoot; return !/lexend/.test(root.innerHTML + root.styleSheets[0].cssRules[0].cssText); });
+  }));
+
 // Measuring means laying the page out in its own font as well.
 const measuring = (page) => page.evaluate(() => {
   globalThis.__measured = 0;
@@ -417,6 +487,13 @@ test("text that streams into a box it no longer fits is repaired", () => repairi
    <main><section><div class="box"><p>Reply</p></div></section></main>`, async (page) => {
     await page.evaluate(() => { document.querySelector("p").firstChild.data = "MMMM MMMM MMMM MMMM MMMM MMMM MMMM MMMM"; });
     await page.waitForFunction(() => document.querySelector(".box").clientHeight >= document.querySelector("p").offsetHeight && document.querySelector("p").offsetHeight > 48, null, { timeout: 5000 });
+  }));
+
+test("text that streams into the padding of its box is repaired", () => repairing(
+  `<!doctype html><style>body{width:600px;font:16px/24px Arial}.box{width:172px;height:24px;padding:32px}.next{margin:-26px 0 0 32px}</style>
+   <div class="box">MMMM MMMM</div><div class="next">Read more</div><div style="height:80px">End</div>`, async (page) => {
+    await page.evaluate(() => document.querySelector(".box").firstChild.appendData(" MMMM"));
+    await page.waitForFunction(() => document.querySelector(".box").offsetHeight > 88, null, { timeout: 5000 });
   }));
 
 test("new text on a surface of its own colour stays readable", () => repairing(

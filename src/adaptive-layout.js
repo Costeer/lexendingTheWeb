@@ -677,6 +677,15 @@
       }
       for (const [branch, scopes] of scopesByBranch(region)) traces.set(branch, trace(branch, scopes, others.get(branch)));
     };
+    // Where the padding below the contents of a box begins.
+    const inside = (element) => {
+      const css = styleFor(element);
+      return boxFor(element).bottom - (parseFloat(css.paddingBottom) || 0) - (parseFloat(css.borderBottomWidth) || 0);
+    };
+    // Light text on a picture behind the whole page gets a backdrop where it
+    // takes more room than in the page's own font.
+    const onPicture = (texts) => [document.body, document.documentElement].some((element) => /url\(/.test(styleFor(element).backgroundImage))
+      && texts.some((element) => lightText(styleFor(element).color));
     // Text that only got longer needs no repair where it can simply flow: every
     // box around it grew with it, nothing is cut off, and everything else kept
     // its size. That holds in any font, so the page's own is not laid out.
@@ -695,7 +704,7 @@
       while (block && styleFor(block).display === "inline") block = ancestor(block);
       const room = block ? boxFor(block) : box;
       // A line that no longer fits starts in the padding.
-      const padding = prose && block ? parseFloat(styleFor(block).paddingBottom) || 0 : 0;
+      const padding = block ? room.bottom - inside(block) : 0;
       return text.left >= room.left - 1 && text.right <= room.right + 1 && text.top >= room.top - 1 && text.bottom <= room.bottom + 1
         && (!padding || text.bottom <= room.bottom - padding + parseFloat(css.fontSize) / 2);
     };
@@ -753,6 +762,7 @@
         if (Math.abs(box.width - old.width) > 0.25 || Math.abs(box.height - old.height) > 0.25 || Math.abs(box.left - old.left) > 0.25) return false;
       }
       for (const element of growing) if (texts.has(element) && squeezed(element)) return false;
+      if (onPicture([...growing])) return false;
       accept(branch, added, [...before.others, ...added]);
       return true;
     });
@@ -813,16 +823,11 @@
         if (size < 28 && !element.closest("h1,h2,h3,h4,h5,h6,[role='heading'],a[href]")) return true;
         let block = element;
         while (block !== branch && styleFor(block).display === "inline") block = block.parentElement;
-        const room = boxFor(block).width - (parseFloat(styleFor(block).paddingLeft) || 0) - (parseFloat(styleFor(block).paddingRight) || 0) - Math.max(8, (parseFloat(css.letterSpacing) || 0) * 2);
+        const outer = boxFor(block), room = Math.min(outer.width, innerWidth - Math.max(0, outer.left)) - (parseFloat(styleFor(block).paddingLeft) || 0) - (parseFloat(styleFor(block).paddingRight) || 0) - Math.max(8, (parseFloat(css.letterSpacing) || 0) * 2);
         const text = bounds(directTextRects(element));
         if (!text || text.bottom - text.top < size * 2 && text.right - text.left < room) return true;
         if (css.wordBreak === "break-all" || css.hyphens === "auto") return false;
         return element.textContent.split(/\s+/).every((word) => word.length * (size * 1.2 + (parseFloat(css.letterSpacing) || 0)) < room);
-      };
-      // Where the padding below the contents of a box begins.
-      const inside = (element) => {
-        const css = styleFor(element);
-        return boxFor(element).bottom - (parseFloat(css.paddingBottom) || 0) - (parseFloat(css.borderBottomWidth) || 0);
       };
       // Halves of one control that no longer have the same height.
       const stepped = (element) => {
@@ -861,7 +866,7 @@
         if (!flows(parent, null, true) || parent.parentElement !== document.body && !calmAround(parent, (element) => stacked(element) && flows(element, null, true))) return false;
       }
       const texts = [...textElementsIn(branch)];
-      if (!texts.every((element) => (element.closest(controlSelector) || holdsWords(element)) && !squeezed(element))) return false;
+      if (!texts.every((element) => (element.closest(controlSelector) || holdsWords(element)) && !squeezed(element)) || onPicture(texts)) return false;
       accept(branch, texts, elements.filter((element) => !protection.protected(element)));
       return true;
     });

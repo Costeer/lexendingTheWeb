@@ -23,7 +23,7 @@
   const extension = globalThis.browser ?? globalThis.chrome;
   const settingsApi = globalThis.LexendSettings;
   const { editorSelector, semanticSelector, editorDocument, editorOwned, rolling, counters } = globalThis.LexendProtection;
-  const { iconFont, codeFont, LEXEND, SYMBOLS, NATIVE, OWN, KIND } = globalThis.LexendRules;
+  const { iconFont, codeFont, LEXEND, SYMBOLS, NATIVE, authored, priorityOf, hidesFont } = globalThis.LexendRules;
 
   const FAMILY = "data-lexend";
   const METRICS = "data-lexend-text";
@@ -375,10 +375,11 @@
   const override = (element, name, value, level = "important") => {
     if (!inlineOverrides.has(element)) inlineOverrides.set(element, new Map());
     const properties = inlineOverrides.get(element), own = properties.get(name);
-    const authored = { value: element.style.getPropertyValue(name), priority: element.style.getPropertyPriority(name), bare: !element.hasAttribute("style") };
+    // Below `all`, even variables that nobody set have a value.
+    const authored = { value: name.startsWith("--lexend-") ? "" : element.style.getPropertyValue(name), priority: element.style.getPropertyPriority(name), bare: !element.hasAttribute("style") };
     ownStyles.add(element);
     element.style.setProperty(name, value, level);
-    properties.set(name, { ...own && authored.value === own.applied ? own : authored, written: value, applied: element.style.getPropertyValue(name) });
+    properties.set(name, { ...own && authored.value === own.applied ? own : authored, written: value + level, applied: element.style.getPropertyValue(name) });
   };
   const giveBack = (element, name, { value, priority, bare }) => {
     if (value) element.style.setProperty(name, value, priority);
@@ -429,6 +430,8 @@
   };
   const releaseRoot = (root) => {
     strip(root);
+    rules?.restore(root.styleSheets);
+    for (const type of sheetEvents) root.removeEventListener(type, sheetLoaded, true);
     for (const name of [...Object.values(STYLE_IDS), "lexend-the-web-repair"]) root.querySelector(`#${name}`)?.remove();
     rootSheets.delete(root);
     observedRoots.delete(root);
@@ -575,6 +578,7 @@
       if (converted) for (const root of allRoots()) strip(root);
       if (converted && usesMetrics()) finishTransitions();
       checked = new WeakSet();
+      unproven = new Set();
       converted = true;
       for (const sheet of document.styleSheets) noticedSheets.add(sheet);
       observe(document);
@@ -639,15 +643,16 @@
     for (const key of previous?.rules ?? []) { entry.rules.add(key); insertRule(entry, FAMILY, key); }
     rootSheets.get(root)[FAMILY] = entry;
   };
-  let installedExtra = "{}", inlineRevision = "";
+  const noExtra = '{"pseudo":"","reverts":false}';
+  let installedExtra = noExtra, inlineRevision = "";
   const sheetsOf = (root) => {
     const adopted = root.adoptedStyleSheets;
     return adopted?.length ? [...root.styleSheets, ...adopted] : root.styleSheets;
   };
   // Converts what is new in the stylesheets of these roots.
-  const convertSheets = (roots = allRoots(), again = false) => {
+  const convertSheets = (roots = allRoots()) => {
     let found = false;
-    for (const root of roots) for (const sheet of sheetsOf(root)) found = rules.convertSheet(sheet, again) || found;
+    for (const root of roots) for (const sheet of sheetsOf(root)) found = rules.convertSheet(sheet) || found;
     if (found) sheetsConverted();
   };
   const allSheets = () => [...allRoots()].flatMap((root) => [...sheetsOf(root)]);
@@ -680,11 +685,13 @@
       watchEditors();
       // Important declarations of ours would outrank those of the page. Where
       // either has any, the page's own declaration says what is needed.
-      if (priority || rules.important() && !weak) {
+      if (!weak && (priority || rules.important() || declarations.some(([, , level]) => level))) {
         element.setAttribute(FAMILY, "inline");
-        for (const [name, value] of declarations) {
-          const known = inlineOverrides.get(element)?.get(name);
-          if (known?.written !== value || known.applied !== element.style.getPropertyValue(name)) override(element, name, value, priority);
+        const known = inlineOverrides.get(element) ?? new Map();
+        for (const [name, before] of known) if (!declarations.some(([kept]) => kept === name)) { ownStyles.add(element); giveBack(element, name, before); known.delete(name); }
+        for (const [name, value, level = priority] of declarations) {
+          const before = known.get(name);
+          if (before?.written !== value + level || before.applied !== element.style.getPropertyValue(name)) override(element, name, value, level);
         }
         continue;
       }
@@ -693,7 +700,7 @@
       ensureRule(root, FAMILY, id, weak ? "f" : "");
       if (element.getAttribute(FAMILY) !== id) element.setAttribute(FAMILY, id);
     }
-    if (rules.unsettled()) sheetsConverted();
+    if (rules.unsettled() || JSON.stringify(rules.extra()) !== installedExtra) sheetsConverted();
   };
   const readInline = (element) => {
     const text = element.getAttribute("style") ?? "", font = element.localName === "font";
@@ -701,17 +708,17 @@
     const style = element.style, before = inlineOverrides.get(element)?.get("font-family");
     // The page set another font since we changed the one it had.
     if (before && style.fontFamily !== before.applied) unmark(element, FAMILY);
-    let own = inlineOverrides.get(element)?.get("font-family");
-    if (!own && style?.fontFamily.includes("var(--lexend-")) {
-      // A copy of an element whose inline font we had to change.
+    const own = inlineOverrides.get(element)?.get("font-family");
+    if (!inlineOverrides.has(element) && text.includes("--lexend-")) {
+      // A copy of an element whose inline style we had to change.
       ownStyles.add(element);
-      style.setProperty("font-family", globalThis.LexendRules.authored(style), style.getPropertyPriority("font-family"));
-      for (const name of [OWN, KIND]) style.removeProperty(name);
+      if (style.fontFamily.includes("var(--lexend-")) style.setProperty("font-family", authored(style), priorityOf(style));
+      for (const name of [...style]) if (name.startsWith("--lexend-")) style.removeProperty(name);
     }
     // Editors save what is inside them, so nothing is written there.
     if (editorOwned(element)) return element.hasAttribute(FAMILY) ? [element, []] : null;
-    const inline = own?.value ?? style?.fontFamily ?? "", priority = own?.priority ?? style?.getPropertyPriority("font-family") ?? "";
-    if (!inline && style?.font) { giveUp("font shorthand"); return null; }
+    const inline = own?.value ?? style?.fontFamily ?? "", priority = own?.priority ?? (style ? priorityOf(style) : "");
+    if (!inline && style && hidesFont(style)) { giveUp("font shorthand"); return null; }
     let family = inline || (font ? element.getAttribute("face") ?? "" : "");
     if (!inline && !CSS.supports("font-family", family)) family = "";
     const offs = rules.names.size && text.includes("--") ? rules.offsFor(style) : [];
@@ -727,7 +734,8 @@
     watching = true;
     if (!isRepairActive()) for (const root of allRoots()) if (observedRoots.has(root)) watchRoot(root);
   };
-  let components = false;
+  // A script that starts late has missed what the page announced.
+  let components = document.readyState !== "loading";
   // What a new part of the page contains that its stylesheets do not cover.
   const convertPart = (top) => {
     const styles = [], fonts = [], hosts = [];
@@ -751,14 +759,19 @@
     // A component that is moved or put back gets new, unconverted stylesheets.
     if (!registerRoot(root) && rootSheets.get(root)[FAMILY]?.style.sheet) renewRules(root);
     else installBoundaries(root);
-    root.addEventListener("load", sheetLoaded, true);
+    for (const type of sheetEvents) root.addEventListener(type, sheetLoaded, true);
     convertSheets([root]);
     convertPart(root);
+    watchEditors();
     observe(root);
   };
+  // A stylesheet is told to have failed when one of those it imports did.
+  const sheetEvents = ["load", "error"];
   const sheetLoaded = (event) => {
     if (!rules || !/^(?:link|style)$/.test(event.target.localName)) return;
-    if (rules.convertSheet(event.target.sheet)) sheetsConverted();
+    // Imported stylesheets arrive last, and only this tells.
+    const sheet = event.target.sheet;
+    if (rules.convertSheet(sheet, Boolean(sheet) && rules.imports(sheet))) sheetsConverted();
     settleRecords();
   };
   const giveUp = (reason) => {
@@ -772,6 +785,7 @@
   };
   const convertByRules = () => {
     cancelWork();
+    listen();
     guarded(() => {
       if (!document.documentElement) { awaitRoot(); return; }
       if (document.documentElement.localName !== "html") return;
@@ -823,7 +837,7 @@
     for (const element of document.querySelectorAll(hosts)) if (element.shadowRoot && !rootSheets.has(element.shadowRoot)) convertRoot(element.shadowRoot);
     settleRecords();
   };
-  const protectCounters = (found) => { for (const counter of found) if (!editorOwned(counter)) counter.setAttribute(NATIVE, "counter"); };
+  const protectCounters = (found) => { if (found.length) watchEditors(); for (const counter of found) if (!editorOwned(counter)) counter.setAttribute(NATIVE, "counter"); };
   // While the document loads, stylesheets are converted before a frame can
   // show text in them. Records for every parsed node would cost more than
   // that, so the document is only observed afterwards.
@@ -869,13 +883,13 @@
     if (looking !== null) (globalThis.cancelIdleCallback ?? clearTimeout)(looking);
     looking = null;
     if (!rules) return;
-    rules.restore(allSheets());
+    rules.restore([...allSheets(), ...rules.constructed()]);
     rules = null;
-    installedExtra = "{}";
+    installedExtra = noExtra;
     inlineRevision = "";
     watching = false;
     for (const root of allRoots()) {
-      root.removeEventListener("load", sheetLoaded, true);
+      for (const type of sheetEvents) root.removeEventListener(type, sheetLoaded, true);
       for (const counter of root.querySelectorAll(`[${NATIVE}]`)) counter.removeAttribute(NATIVE);
     }
   };
@@ -900,6 +914,8 @@
         for (const node of addedNodes) if (node.nodeType === 1 && node.isConnected) convertPart(node);
         if (addedNodes.length && target.childElementCount >= 5) protectCounters(counters(target, true));
         removed ||= removedNodes.length > 0;
+        // A component that renders again takes our stylesheet out with the rest.
+        for (const node of removedNodes) if (node.id === STYLE_IDS[FAMILY] && rootSheets.has(target) && target.isConnected && !rootSheets.get(target)[FAMILY]?.style.isConnected) installBoundaries(target);
       }
       // The page removed our stylesheets, or everything.
       if (removed && !(rootSheets.get(document)?.[FAMILY]?.style.isConnected && document.getElementById(FONT_STYLE_ID))) convertByRules();
@@ -949,9 +965,11 @@
   const watchParser = () => {
     if (parser) { if (converted) for (const root of allRoots()) strip(root); checked = new WeakSet(); }
     parser?.stop();
+    listen();
     let frameId = null, timer = null;
     const pass = () => {
       frameId = timer = null;
+      if (document.readyState !== "loading") { parser.finish(); return; }
       if (!document.documentElement) { schedule(0); return; }
       const started = performance.now();
       guarded(() => {
@@ -1672,6 +1690,7 @@
     notifyState();
   };
 
+  let listen = () => {};
   const start = async () => {
     window.addEventListener("pageshow", async (event) => {
       if (!event.persisted || initializing) return;
@@ -1700,17 +1719,17 @@
     });
     // The native setter bridge dispatches synchronously, so the page's own
     // markup is back before it serializes its new editor.
-    document.addEventListener("lexend-design-mode", () => {
+    const designModeChanged = () => {
       if (editorDocument() === editing || !settingsLoaded) return;
       editing = editorDocument();
       if (!isActive()) return;
       if (editing) { updateRepair(); release(); }
       else { convertAll(); updateRepair(); }
       notifyState();
-    }, true);
+    };
     // The page-world bridge is only a discovery hint, never authority. Ignore
     // payloads and validate the actual open root.
-    document.addEventListener("lexend-open-shadow-root", (event) => {
+    const rootAttached = (event) => {
       components = true;
       if (!isActive() || editing || !converted || parser) return;
       const host = event.composedPath()[0];
@@ -1723,27 +1742,37 @@
           || !host.shadowRoot || observedRoots.has(host.shadowRoot)) return;
       incoming.add(host);
       flush();
-    }, true);
+    };
     // Rules that scripts add to a stylesheet leave no trace in the document.
-    window.addEventListener("lexend-rule", (event) => {
+    const ruleAdded = (event) => {
       if (event.detail === "component") components = true;
       const owner = event.composedPath()[0];
       if (owner?.sheet) globalThis.LexendRules.noteScripted(owner.sheet);
       if (!rules || event.detail === "component") return;
       guarded(() => {
-        if (owner?.sheet) { if (rules.convertInserted(owner.sheet, event.detail)) sheetsConverted(); }
+        if (owner?.sheet) { if (rootSheets.has(owner.getRootNode()) && rules.convertInserted(owner.sheet, event.detail)) sheetsConverted(); }
         else for (const root of allRoots()) for (const sheet of root.adoptedStyleSheets ?? []) if (rules.convertSheet(sheet, true)) sheetsConverted();
       });
-    }, true);
-    document.addEventListener("load", (event) => {
+    };
+    const loaded = (event) => {
       if (rules) { guarded(() => sheetLoaded(event)); return; }
       // Sheets that arrive during loading are noticed by the next pass.
       if (isActive() && converted && !parser && event.target.localName === "link" && event.target.sheet) {
         stylesheetChanged(event.target.sheet);
         if (hasWork()) scheduleFrame();
       }
-    }, true);
-    document.addEventListener("readystatechange", () => { parser?.finish(); });
+    };
+    const readyStateChanged = () => { parser?.finish(); };
+    // `document.open()` removes every listener from the document and its window.
+    // Adding one that is still there does nothing.
+    listen = () => {
+      document.addEventListener("lexend-design-mode", designModeChanged, true);
+      document.addEventListener("lexend-open-shadow-root", rootAttached, true);
+      window.addEventListener("lexend-rule", ruleAdded, true);
+      for (const type of sheetEvents) document.addEventListener(type, loaded, true);
+      document.addEventListener("readystatechange", readyStateChanged);
+    };
+    listen();
 
     try {
       const reconciled = mergeStorageChanges(await extension.storage.sync.get(null), startupChanges);
