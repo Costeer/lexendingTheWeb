@@ -74,16 +74,18 @@
   };
   // Strips whose rows are exactly as high as their font makes them, together
   // with the signs beside them. In another font they would show other digits.
-  const counters = (root) => {
+  const counterAround = (list, found) => {
+    if (!list?.parentElement || found.has(list) || !strip(list) || !windowed(list.parentElement)) return;
+    const row = [...list.children].find((row) => /\p{Nd}/u.test(row.textContent));
+    if (getComputedStyle(row).lineHeight !== "normal") return;
+    for (const part of list.parentElement.children) if (part === list || part.textContent.length <= 12 || part.childElementCount >= 5 && strip(part)) found.add(part);
+  };
+  const counters = (root, itself = false) => {
     const found = new Set();
+    if (itself) counterAround(root, found);
     // The browser rules out most of the page by itself.
-    for (const fifth of root.querySelectorAll(":nth-child(5):not(:has(> :nth-child(2)))")) {
-      if (fifth.firstChild?.nextSibling) continue;
-      const list = fifth.parentElement;
-      if (!list?.parentElement || found.has(list) || !strip(list) || !windowed(list.parentElement)) continue;
-      const row = [...list.children].find((row) => /\p{Nd}/u.test(row.textContent));
-      if (getComputedStyle(row).lineHeight !== "normal") continue;
-      for (const part of list.parentElement.children) if (part === list || part.textContent.length <= 12 || part.childElementCount >= 5 && strip(part)) found.add(part);
+    else for (const fifth of root.querySelectorAll(":nth-child(5):not(:has(> :nth-child(2)))")) {
+      if (!fifth.firstChild?.nextSibling) counterAround(fifth.parentElement, found);
     }
     return found;
   };

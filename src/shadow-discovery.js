@@ -19,7 +19,7 @@
   // where one that can hold a font was added. Everything else passes through.
   const NativeCustomEvent = CustomEvent;
   const test = RegExp.prototype.test;
-  const fonts = /font|(?:^|[{;\s])all\s*:|@import/i;
+  const fonts = /font(?!-(?:size|weight|style|stretch|variant|feature|variation|optical|kerning|synthesis|smooth|display|palette)\b)|--[\w-]+\s*:|(?:^|[{;\s])all\s*:|@import/i;
   const announce = (target, detail) => {
     try { apply(dispatch, target, [new NativeCustomEvent("lexend-rule", { detail, bubbles: true, composed: true })]); } catch {}
   };
@@ -31,6 +31,12 @@
     if (adoptedChanged) return;
     adoptedChanged = true;
     enqueue(() => { adoptedChanged = false; announce(document, "adopted"); });
+  };
+  // What a script does with something it was given shows when it is done.
+  let waiting = [];
+  const later = (look) => {
+    if (!waiting.length) enqueue(() => { const looks = waiting; waiting = []; for (let i = 0; i < looks.length; i++) { try { looks[i](); } catch { /* Only a hint. */ } } });
+    waiting[waiting.length] = look;
   };
   const patch = (prototype, name, after) => {
     const descriptor = prototype && Object.getOwnPropertyDescriptor(prototype, name);
@@ -57,11 +63,31 @@
   for (const prototype of [Document.prototype, ShadowRoot.prototype]) {
     const descriptor = Object.getOwnPropertyDescriptor(prototype, "adoptedStyleSheets");
     if (typeof descriptor?.set !== "function") continue;
-    Object.defineProperty(prototype, "adoptedStyleSheets", { ...descriptor, set(value) {
+    Object.defineProperty(prototype, "adoptedStyleSheets", { ...descriptor, get() {
+      const sheets = apply(descriptor.get, this, []), length = sheets.length;
+      // Most libraries push to the list, which passes no setter.
+      later(() => { if (sheets.length !== length) adopted(); });
+      return sheets;
+    }, set(value) {
       apply(descriptor.set, this, [value]);
       adopted();
     } });
   }
+  // Nor does a new font in a rule that exists. It can only come through here.
+  const edited = new WeakSet(), { has: hasSheet, add: addSheet, delete: deleteSheet } = WeakSet.prototype;
+  const styleOf = Object.getOwnPropertyDescriptor(CSSStyleRule.prototype, "style"), readValue = CSSStyleDeclaration.prototype.getPropertyValue;
+  if (styleOf?.get) Object.defineProperty(CSSStyleRule.prototype, "style", { ...styleOf, get() {
+    const rule = this, style = apply(styleOf.get, rule, []), font = () => apply(readValue, style, ["font-family"]), before = font();
+    later(() => {
+      const sheet = apply(sheetOf, rule, []);
+      // One answer is enough for everything that was changed in a stylesheet.
+      if (font() !== before && sheet && !apply(hasSheet, edited, [sheet])) {
+        apply(addSheet, edited, [sheet]);
+        enqueue(() => { apply(deleteSheet, edited, [sheet]); inserted(sheet, null); });
+      }
+    });
+    return style;
+  } });
   let defined = false;
   patch(CustomElementRegistry.prototype, "define", () => { if (!defined) { defined = true; announce(document, "component"); } });
   // Markup with components in it is parsed into them without attachShadow.

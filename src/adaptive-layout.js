@@ -336,6 +336,7 @@
     // A cloned element carries our repairs as if the page had written them.
     // Take the authored values from the element it was copied from.
     const releaseCopies = (branch) => {
+      if (!edits.size) return [];
       const copies = [...branch.querySelectorAll("[data-lexend-layout-repair]")];
       if (branch.matches("[data-lexend-layout-repair]")) copies.push(branch);
       for (const copy of copies) {
@@ -698,13 +699,24 @@
       return (siblings.length <= 16 ? [...siblings] : next).every((sibling) => !sibling || sibling === element || !(sibling instanceof HTMLElement)
         || styleFor(sibling).display === "none" || !edits.has(sibling) && (next.includes(sibling) ? calm(sibling) : stays(sibling)));
     };
+    // Long text that wide gutters leave little room for gets some of it back.
+    const squeezed = (element) => {
+      const css = styleFor(element), side = (name) => parseFloat(css[name]) || 0;
+      if (boxFor(element).width - side("paddingLeft") - side("paddingRight") >= 260 || element.textContent.trim().split(/\s+/).length < 16) return false;
+      if (side("marginLeft") >= 24 && side("marginRight") >= 24) return true;
+      for (let current = element, depth = 0; current && depth < 4; current = ancestor(current), depth++) {
+        const outer = styleFor(current);
+        if ((parseFloat(outer.paddingLeft) || 0) + (parseFloat(outer.paddingRight) || 0) >= 64) return true;
+      }
+      return false;
+    };
     const grewFreely = (branch, region, targets) => withMeasurements(() => {
       const before = traces.get(branch);
       if (!before || before.media || branch.shadowRoot || [...region.nested].some((root) => region.owner(root.host) === branch)) return false;
       const growing = new Set();
       for (const target of targets) {
         let current = target;
-        for (let depth = 0; current && current !== document.body && depth < 12 && !growing.has(current); depth++, current = ancestor(current)) {
+        for (; current && current !== document.body && !growing.has(current); current = ancestor(current)) {
           // A panel with a scrollbar takes any amount of text.
           if (!branch.contains(current) && /auto|scroll/.test(styleFor(current).overflowY)) break;
           if (edits.has(current) || !flows(current, before.boxes.get(current)) || !calmAround(current, () => true)) return false;
@@ -730,6 +742,7 @@
         const box = boxFor(element);
         if (Math.abs(box.width - old.width) > 0.25 || Math.abs(box.height - old.height) > 0.25 || Math.abs(box.left - old.left) > 0.25) return false;
       }
+      for (const element of growing) if (texts.has(element) && squeezed(element)) return false;
       accept(branch, added, [...before.others, ...added]);
       return true;
     });
@@ -775,14 +788,14 @@
       }
       if (!calmAround(branch, (element) => stacked(element) && flows(element, null, true))) return false;
       let parent = ancestor(branch);
-      for (let depth = 0; parent && parent !== document.body && parent !== document.documentElement && depth < 10; depth++, parent = ancestor(parent)) {
+      for (; parent && parent !== document.body && parent !== document.documentElement; parent = ancestor(parent)) {
         const css = styleFor(parent);
         if (edits.has(parent) || !stacked(parent)) return false;
         if (/auto|scroll/.test(css.overflowY)) { if (css.backgroundImage !== "none") return false; break; }
         if (!flows(parent, null, true) || parent.parentElement !== document.body && !calmAround(parent, (element) => stacked(element) && flows(element, null, true))) return false;
       }
       const texts = [...textElementsIn(branch)];
-      if (!texts.every(holdsWords)) return false;
+      if (!texts.every((element) => holdsWords(element) && !squeezed(element))) return false;
       accept(branch, texts, elements.filter((element) => !protection.protected(element)));
       return true;
     });
@@ -832,8 +845,11 @@
       for (const scope of [...region.branches, ...region.nested]) for (const element of textElementsIn(scope)) {
         if (known.has(element)) { baseline.set(element, known.get(element)); textElements.add(element); }
       }
+      const unwritten = measurements;
       repairOverlays();
       repairSolidContrast();
+      // Without a correction, everything is as it was just compared.
+      if (measurements === unwritten) return true;
       const colours = compare(region);
       // Our own corrections are not a change to react to.
       return colours.changed.size === 0;
@@ -2030,7 +2046,7 @@
       finally { pristine = false; }
       if (region) remember(region);
     });
-    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, releaseCopies, release, collecting, compare, resized, grewFreely, isProse, forgetPaint, forget, entangled, repaint,
+    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, releaseCopies, release, collecting, compare, resized, grewFreely, isProse, forgetPaint, forget, entangled, repaint, boxOf: (element) => readBox(element),
       refresh: (roots) => { capture(roots); repair(); } });
   };
 

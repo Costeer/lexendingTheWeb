@@ -138,6 +138,16 @@
     let last = null;
     let knownRules = -1;
     const sizes = new WeakMap();
+    // How far down the page the branches inside each element reach.
+    let reached = new Map();
+    const lowest = (branches, before = []) => {
+      const bottoms = new Map([...before].filter(([parent]) => parent.isConnected).map(([parent]) => [parent, -Infinity]));
+      for (const branch of branches) {
+        const parent = branch.parentNode, bottom = layout.boxOf(branch).bottom + scrollY;
+        if (!(bottoms.get(parent) >= bottom)) bottoms.set(parent, bottom);
+      }
+      return bottoms;
+    };
     const updateRegion = () => {
       if (wide || forced || !last || touched.size > 100 || window !== window.top || viewportSize() !== viewport
           || scrollY < covered.top || scrollY + innerHeight > covered.bottom) return null;
@@ -160,7 +170,7 @@
         if (!target.isConnected) continue;
         if (target.nodeType === 1 && !document.body.contains(target) && target.getRootNode() === document) return null;
         const element = target.nodeType === 1 ? target : target.host ?? null;
-        if (!element) return null;
+        if (!element || element.localName === "style") return null;
         const owner = region.owner(element), surrounds = region.around.has(element);
         if (owner) {
           dirty.add(owner);
@@ -189,6 +199,8 @@
         starts.add(top);
       }
       for (const branch of region.branches) if (!dirty.has(branch) && layout.resized(branch)) dirty.add(branch);
+      // What is gone or smaller makes room for content nobody looked at yet.
+      for (const [parent, bottom] of lowest(region.branches, reached)) if (bottom < Math.min(reached.get(parent), covered.bottom) - 1) return null;
       for (const branch of dirty) if (branch.getElementsByTagName("*").length > (sizes.get(branch) ?? 0) * 2 + 20) return null;
       const added = starts.size ? findRegion(covered, starts) : null;
       const branches = new Set(region.branches), around = new Set(region.around);
@@ -297,6 +309,7 @@
             layout.repair(region, engine.resizes());
           });
         }
+        reached = lowest(whole.branches);
         for (const branch of region.branches) sizes.set(branch, branch.getElementsByTagName("*").length);
         const painted = [...repainted].filter((branch) => branch.isConnected && (region === whole ? !difference.changed.size : !region.branches.has(branch)));
         if (painted.length) layout.repaint(within({ branches: new Set(painted), around: whole.around, nested: whole.nested, everything: whole.everything }));
@@ -536,6 +549,9 @@
         if (measuring || protection.editorOwned(event.target)) return;
         scrolled.add(event.target);
       }
+      // Focus moves a page a little, over content that is ready. Only a reader
+      // who sets off needs what comes next.
+      else if (!travelling && Math.abs(scrollY - covered.top - innerHeight / 4) < innerHeight / 10) return;
       if (!travelling) {
         travelling = true;
         changed(true);
@@ -546,12 +562,20 @@
         if (beyond()) changed(true);
       }, 100);
     });
+    // Focus changes what the page's rules say about one element, and only
+    // some rules carry that any further.
+    const focusMoved = (element) => {
+      if (engine.rules().focusWithin) { changed(); return; }
+      touch(element).attributes = true;
+      certain = true;
+      changed(false, true);
+    };
     listen(document, "focusin", (event) => {
       if (ignored(event)) return;
-      changed();
+      focusMoved(event.target);
       requestAnimationFrame(() => { if (!disposed) globalThis.LexendControls?.revealFocused?.(event.target); });
     }, true);
-    listen(document, "focusout", (event) => { if (!ignored(event)) changed(); }, true);
+    listen(document, "focusout", (event) => { if (!ignored(event)) focusMoved(event.target); }, true);
     listenInRoots("toggle", (event) => { if (!ignored(event) && event.oldState !== event.newState) changed(); });
     const moved = (event) => {
       if (!ignored(event) && /^(transform|translate|left|right|top|bottom|inset.*|width|height)$/.test(event.propertyName ?? "transform")) changed();
