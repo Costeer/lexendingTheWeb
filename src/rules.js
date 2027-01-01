@@ -276,5 +276,26 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
     return Object.freeze({ convertSheet, convertInserted, resolveVariables, restore, generated: () => [...generated].join(), variables: () => fontVariables });
   };
 
-  globalThis.LexendRules = Object.freeze({ create, staticCss, declarationsFor, kindOf, iconFont, codeFont, LEXEND, SYMBOLS, NATIVE, OWN, ON, GLYPHS, OFF });
+  // Whether a change can reach back to what surrounds it. Sheets are only asked
+  // once, and ones that cannot be read might do anything.
+  const related = new WeakMap();
+  const relational = (sheets) => sheets.some((sheet) => {
+    if (sheet.ownerNode?.id?.startsWith("lexend-the-web-")) return false;
+    try {
+      const rules = sheet.cssRules, known = related.get(sheet);
+      if (known?.length === rules.length) return known.answer;
+      const text = textOf(sheet);
+      const search = (rules) => [...rules].some((rule) => rule.selectorText?.includes(":has(") || rule.styleSheet && relational([rule.styleSheet]) || rule.cssRules?.length && search(rule.cssRules));
+      const answer = text ? text.includes(":has(") || /@import/i.test(text) && search(rules) : search(rules);
+      related.set(sheet, { length: rules.length, answer });
+      return answer;
+    } catch { return true; }
+  });
+
+  const survey = (sheets) => ({
+    count: sheets.reduce((count, sheet) => { if (sheet.ownerNode?.id?.startsWith("lexend-the-web-")) return count; try { return count + 1 + sheet.cssRules.length; } catch { return count + 1; } }, 0),
+    get relational() { return relational(sheets); }
+  });
+
+  globalThis.LexendRules = Object.freeze({ create, survey, staticCss, declarationsFor, kindOf, iconFont, codeFont, LEXEND, SYMBOLS, NATIVE, OWN, ON, GLYPHS, OFF });
 })();

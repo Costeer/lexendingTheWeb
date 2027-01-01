@@ -1375,6 +1375,7 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
   const engine = Object.freeze({
     isActive: isRepairActive,
     resizes: usesMetrics,
+    rules: () => globalThis.LexendRules.survey([...allRoots()].flatMap((root) => [...sheetsOf(root)])),
     roots: () => [document.documentElement, ...liveRoots().filter((root) => root !== document && root.isConnected)],
     // Run a callback with some branches in the page's own typography, without
     // repainting. Everything around them keeps its styles and its layout, so

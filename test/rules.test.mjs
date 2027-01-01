@@ -220,3 +220,55 @@ test("the embedded font draws exactly what the font file draws", async () => {
     assert.equal(embedded, file);
   } finally { await page.close(); }
 });
+
+// Measuring means laying the page out in its own font as well.
+const measuring = (page) => page.evaluate(() => {
+  globalThis.__measured = 0;
+  new MutationObserver((records) => { __measured += records.length; }).observe(document, { subtree: true, attributeFilter: ["data-lexend-native"] });
+});
+const repairing = async (html, check) => {
+  const page = await openPage(browser, html, { settings: { layoutRepair: true } });
+  try { await page.waitForTimeout(400); await settled(page); await check(page); } finally { await page.close(); }
+};
+
+test("text that streams into ordinary flow is not measured in the page's own font", () => repairing(
+  `<!doctype html><style>body{font:16px/24px Arial;width:600px}</style><main><section><p>Reply <b>so far</b> and <a href="#">a link</a></p><ul><li>One</li></ul></section></main>`, async (page) => {
+    await measuring(page);
+    await page.evaluate(async () => {
+      for (let i = 0; i < 60; i++) {
+        document.querySelector("p").firstChild.data += "more words ";
+        if (i % 20 === 0) document.querySelector("ul").insertAdjacentHTML("beforeend", "<li>Another <i>point</i></li>");
+        await new Promise(requestAnimationFrame);
+      }
+    });
+    await settled(page);
+    assert.equal(await page.evaluate(() => __measured), 0);
+  }));
+
+test("text that streams into a box it no longer fits is repaired", () => repairing(
+  `<!doctype html><style>body{font:16px/24px Arial;width:400px}.box{height:48px;overflow:hidden;width:235px}p{margin:0}</style>
+   <main><section><div class="box"><p>Reply</p></div></section></main>`, async (page) => {
+    await page.evaluate(() => { document.querySelector("p").firstChild.data = "MMMM MMMM MMMM MMMM MMMM MMMM MMMM MMMM"; });
+    await page.waitForFunction(() => document.querySelector(".box").clientHeight >= document.querySelector("p").offsetHeight && document.querySelector("p").offsetHeight > 48, null, { timeout: 5000 });
+  }));
+
+test("new text on a surface of its own colour stays readable", () => repairing(
+  `<!doctype html><style>body{font:16px/24px Arial;background:#fff;color:#000}.pale{color:#fefefe}</style><main><section><p>Reply</p><ul><li>One</li></ul></section></main>`, async (page) => {
+    await page.evaluate(() => document.querySelector("ul").insertAdjacentHTML("beforeend", '<li class="pale">Pale</li>'));
+    await page.waitForFunction(() => getComputedStyle(document.querySelector(".pale")).color === "rgb(0, 0, 0)");
+  }));
+
+test("a change is measured where a selector, a sibling or a script carries it", () => repairing(
+  `<!doctype html><style id="css">body{font:16px/24px Arial;width:400px}.box{width:235px}.open + .box,.list:has(.mark) .tight{height:48px;overflow:hidden}p{margin:0}</style>
+   <main><div id="switch">Switch</div><div class="box" id="sibling"><p>MMMM MMMM MMMM MMMM MMMM MMMM MMMM MMMM</p></div>
+   <div class="list"><div class="items"><p>Item</p></div><div class="box tight" id="has"><p>MMMM MMMM MMMM MMMM MMMM MMMM MMMM MMMM</p></div></div>
+   <div class="box" id="script"><p>MMMM MMMM MMMM MMMM MMMM MMMM MMMM MMMM</p></div></main>`, async (page) => {
+    const whole = (id) => page.waitForFunction((id) => document.getElementById(id).hasAttribute("data-lexend-layout-repair")
+      && document.getElementById(id).clientHeight >= document.querySelector(`#${id} p`).offsetHeight, id, { timeout: 5000 });
+    await page.evaluate(() => { document.querySelector("#switch").className = "open"; });
+    await whole("sibling");
+    await page.evaluate(() => document.querySelector(".items").insertAdjacentHTML("beforeend", '<p class="mark">New</p>'));
+    await whole("has");
+    await page.evaluate(() => { document.querySelector("#css").sheet.insertRule("#script{height:48px;overflow:hidden}", 0); document.querySelector("#switch").firstChild.data += "!"; });
+    await whole("script");
+  }));

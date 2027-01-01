@@ -21,6 +21,7 @@
     let escapedFixed = false;
     for (let depth = 0; current && depth < 10; depth++, current = current.parentElement ?? current.getRootNode()?.host) {
       const css = current === element ? style : styleFor(current);
+      if (css.plain && !escapedFixed) continue;
       if (Number(css.opacity) === 0 || css.visibility === "hidden" || (css.clip !== "auto" && css.clip !== "")) return false;
       // A fixed descendant escapes scrolling ancestors' geometric clips until
       // an ancestor actually owns its containing block. Continue checking
@@ -127,7 +128,14 @@
   const mediaSelector = "img,video,canvas";
   const mediaIn = (root) => [...root.matches?.(mediaSelector) ? [root] : [], ...root.querySelectorAll?.(mediaSelector) ?? []];
   // Reads each property at most once, and only if something asks for it.
-  class PaintStyle { constructor(css) { this.css = css; this.known = {}; } }
+  class PaintStyle {
+    constructor(css) { this.css = css; this.known = {}; }
+    // Most ancestors can neither hide nor cut off what is inside them.
+    get plain() {
+      return this.known.plain ??= this.position !== "fixed" && this.position !== "absolute" && Number(this.opacity) !== 0 && this.visibility !== "hidden"
+        && (this.clip === "auto" || this.clip === "") && !/hidden|clip/.test(this.overflowX) && !/hidden|clip/.test(this.overflowY);
+    }
+  }
   for (const name of ["display", "visibility", "opacity", "clip", "clipPath", "textIndent", "position", "left", "transform",
     "perspective", "filter", "backdropFilter", "contain", "willChange", "overflowX", "overflowY"]) {
     Object.defineProperty(PaintStyle.prototype, name, { get() { return this.known[name] ??= this.css[name]; } });
@@ -586,8 +594,9 @@
     let aroundPaint = null;
     // Baselines of every branch that is still settled, for changes of colour.
     let known = new WeakMap();
+    const prompt = (input) => input.placeholder || (input.value === input.defaultValue ? input.value : "");
     const trace = (branch, scopes, others, previous = null) => {
-      const shape = [], paint = [], origin = boxFor(branch);
+      const shape = [], paint = [], fields = [], origin = boxFor(branch);
       const add = (value) => previous === null || previous.shape[shape.length] === value ? shape.push(value) : 0;
       const place = (box) => [box.left - origin.left, box.right - origin.left, box.top - origin.top, box.bottom - origin.top].map((value) => Math.round(value * 4)).join();
       if (!add(`${Math.round(origin.left * 4)},${Math.round(origin.width * 4)}`)) return null;
@@ -598,7 +607,11 @@
           // Hidden text is not measured, and can appear without moving anything.
           if (!add(element) || !add(text && place(text)) || !add(shows(element))) return null;
           paint.push(styleFor(element).color);
-          if (element.localName === "input" && !add(element.placeholder || (element.value === element.defaultValue ? element.value : ""))) return null;
+          if (element.localName === "input") {
+            const value = prompt(element);
+            if (!add(value)) return null;
+            fields.push([element, value]);
+          }
           if (control(element)) for (const pseudo of ["::before", "::after"]) {
             const css = styleFor(element, pseudo);
             if (css.content !== "none" && !add(`${css.content};${css.width};${css.left};${css.visibility}`)) return null;
@@ -613,7 +626,18 @@
         paint.push(`${css.backgroundColor};${css.backgroundImage}`);
       }
       if (previous && previous.shape.length !== shape.length) return null;
-      return { shape, others, paint: paint.join() };
+      const boxes = new Map();
+      for (const scope of scopes) for (const element of textElementsIn(scope)) boxes.set(element, boxFor(element));
+      for (const element of others) boxes.set(element, boxFor(element));
+      return { boxes, media: scopes.some((scope) => mediaIn(scope).length > 0), shape, others, fields, paint: paint.join(), width: origin.width, height: origin.height, left: origin.left };
+    };
+    // Whether a branch has another size than it was left with. Where nothing in
+    // or before it changed, this is the only way others can affect it. Prompts
+    // are the one thing measured here that changes without a record.
+    const resized = (branch) => {
+      const known = traces.get(branch), box = readBox(branch);
+      return !known || Math.abs(known.width - box.width) > 0.2 || Math.abs(known.height - box.height) > 0.2 || Math.abs(known.left - box.left) > 0.2
+        || known.fields.some(([input, value]) => prompt(input) !== value);
     };
     const scopesByBranch = (region) => {
       const scopes = new Map([...region.branches].map((branch) => [branch, [branch]]));
@@ -632,19 +656,78 @@
       }
       for (const [branch, scopes] of scopesByBranch(region)) traces.set(branch, trace(branch, scopes, others.get(branch)));
     };
-    // Which branches need another look, and whether colours changed.
+    // Text that only got longer needs no repair where it can simply flow: every
+    // box around it grew with it, nothing is cut off, and everything else kept
+    // its size. That holds in any font, so the page's own is not laid out.
+    const flows = (element, before) => {
+      const css = styleFor(element), inline = css.display === "inline";
+      if (!/^(?:block|inline|list-item|flow-root|flex|grid)$/.test(css.display) || !/^(?:static|relative)$/.test(css.position) || css.cssFloat !== "none"
+          || css.overflowX !== "visible" || css.overflowY !== "visible" || css.whiteSpace === "nowrap" || css.whiteSpace === "pre" || css.webkitLineClamp !== "none" && css.webkitLineClamp
+          || css.backgroundImage !== "none" || css.transform !== "none" || heading(element) || control(element) && !(inline && element.localName === "a")) return false;
+      const box = boxFor(element);
+      if (before && !inline && (Math.abs(before.width - box.width) > 0.25 || box.height < before.height - 0.25)) return false;
+      if (!inline && (element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1)) return false;
+      const text = bounds(directTextRects(element));
+      return !text || inline || text.left >= box.left - 1 && text.right <= box.right + 1 && text.top >= box.top - 2 && text.bottom <= box.bottom + 2;
+    };
+    const grewFreely = (branch, region, targets) => withMeasurements(() => {
+      const before = traces.get(branch);
+      if (!before || before.media || branch.shadowRoot || [...region.nested].some((root) => region.owner(root.host) === branch)) return false;
+      const growing = new Set();
+      for (const target of targets) {
+        let current = target;
+        for (let depth = 0; current && current !== document.body && depth < 12 && !growing.has(current); depth++, current = ancestor(current)) {
+          // A panel with a scrollbar takes any amount of text.
+          if (!branch.contains(current) && /auto|scroll/.test(styleFor(current).overflowY)) break;
+          if (edits.has(current) || !flows(current, before.boxes.get(current))) return false;
+          growing.add(current);
+        }
+      }
+      const added = [], texts = textElementsIn(branch);
+      for (const element of texts) {
+        if (before.boxes.has(element)) continue;
+        for (let current = element; !growing.has(current); current = current.parentElement) {
+          if (current === branch || !flows(current)) return false;
+          growing.add(current);
+        }
+        if (/\p{Script=Hangul}/u.test(element.textContent)) return false;
+        added.push(element);
+      }
+      if (branch.querySelector(mediaSelector)) return false;
+      for (const [element, old] of before.boxes) {
+        if (edits.has(element) || !element.isConnected) return false;
+        if (growing.has(element)) { if (/\p{Script=Hangul}/u.test(element.textContent)) return false; continue; }
+        // Words in the same paragraph move along, and wrap where they may.
+        if (styleFor(element).display === "inline" && growing.has(element.parentElement) && flows(element)) { growing.add(element); continue; }
+        const box = boxFor(element);
+        if (Math.abs(box.width - old.width) > 0.25 || Math.abs(box.height - old.height) > 0.25 || Math.abs(box.left - old.left) > 0.25) return false;
+      }
+      // Colours are the page's own, whatever the font.
+      if (added.length) {
+        baseline = new Map(); textElements = new Set(); slotted = new Set(); scopes = [branch];
+        for (const element of added) {
+          const state = captureSnapshot(element);
+          if (state) { baseline.set(element, state); textElements.add(element); known.set(element, state); }
+        }
+        repairSolidContrast();
+      }
+      traces.set(branch, trace(branch, [branch], [...before.others, ...added]));
+      return true;
+    });
+    // Which branches need another look, and which only changed colours.
     const compare = (region) => withMeasurements(() => {
       const changed = new Set();
       const around = paintAround(region), before = aroundPaint;
-      let repainted = false;
+      const repainted = new Set();
       aroundPaint = around;
       for (const [branch, scopes] of scopesByBranch(region)) {
         const previous = traces.get(branch), current = previous ? trace(branch, scopes, previous.others, previous) : null;
         if (!current) changed.add(branch);
-        else if (around !== before || current.paint !== previous.paint) { repainted = true; previous.paint = current.paint; }
+        else if (around !== before || current.paint !== previous.paint) { repainted.add(branch); previous.paint = current.paint; }
       }
-      return { changed, repainted };
+      return { changed, repainted, around: around !== before };
     });
+    const forgetPaint = () => { aroundPaint = null; };
     const forget = () => { scopes = []; traces = new WeakMap(); known = new WeakMap(); aroundPaint = null; };
     // Whether one of our edits outside the changed branches depends on them.
     const entangled = (region) => [...region.around].some((element) => edits.has(element))
@@ -673,7 +756,7 @@
       textElements = new Set();
       slotted = new Set();
       scopes = region.everything;
-      for (const scope of scopes) for (const element of textElementsIn(scope)) {
+      for (const scope of [...region.branches, ...region.nested]) for (const element of textElementsIn(scope)) {
         if (known.has(element)) { baseline.set(element, known.get(element)); textElements.add(element); }
       }
       repairOverlays();
@@ -1874,7 +1957,7 @@
       finally { pristine = false; }
       if (region) remember(region);
     });
-    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, releaseCopies, release, compare, forget, entangled, repaint,
+    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, releaseCopies, release, compare, resized, grewFreely, forgetPaint, forget, entangled, repaint,
       refresh: (roots) => { capture(roots); repair(); } });
   };
 

@@ -44,7 +44,7 @@
     const now = () => performance.now();
     const changed = (urgent = false, tentative = false) => {
       if (disposed) return;
-      if (!tentative) certain = true;
+      if (!tentative) certain = wide = true;
       // Even urgent work lets the converted text paint first.
       const deadline = Math.max(nextRun, now() + (urgent ? 20 : 100));
       if (timer !== null && due <= deadline) return;
@@ -63,9 +63,9 @@
     // down, so a section elsewhere costs one look however much it holds.
     // `branches` are measured whole; `around` are the larger elements that
     // contain them, and `nested` the shadow trees inside them.
-    const findRegion = ({ top, bottom }, shown = new Set()) => {
+    const findRegion = ({ top, bottom }, starts = null) => {
       const from = top - scrollY, to = bottom - scrollY;
-      const branches = new Set(), around = new Set(), nested = new Set();
+      const branches = new Set(), around = new Set(), nested = new Set(), shown = new Set();
       // A box says nothing about content fixed to the viewport or positioned
       // far outside it. What is on the screen leads to those. One pass looks
       // only once, because every look has to bring the whole page up to date.
@@ -104,8 +104,21 @@
             || element.hasAttribute(REPAIR) && height <= innerHeight * 4) branches.add(element);
         else open(element);
       };
-      if (!shown.size) look(document);
-      if (document.body && !protection.protected(document.body)) consider(document.body);
+      if (starts) {
+        // New content says for itself whether any of it reaches the screen.
+        for (const start of starts) if (!protection.protected(start)) {
+          const inside = start.getElementsByTagName("*");
+          if (inside.length > 200) { look(document); break; }
+          for (const element of inside) {
+            const box = element.getBoundingClientRect();
+            if (box.width && box.height && box.bottom >= from && box.top <= to) for (let current = element; current && !shown.has(current); current = current.parentElement) shown.add(current);
+          }
+        }
+        for (const start of starts) if (!protection.protected(start)) consider(start);
+      } else {
+        look(document);
+        if (document.body && !protection.protected(document.body)) consider(document.body);
+      }
       for (const root of engine.roots()) if (root.host) nested.add(root);
       return within({ branches, around, nested });
     };
@@ -119,6 +132,72 @@
       region.nested = new Set([...nested].filter((root) => region.contains(root.host)));
       region.everything = everything ?? [...region.branches, ...region.nested];
       return region;
+    };
+    // The region of the last pass, updated for changes that can only have
+    // affected some of its branches. Null where a change could be anywhere.
+    let last = null;
+    let knownRules = -1;
+    const sizes = new WeakMap();
+    const updateRegion = () => {
+      if (wide || forced || !last || touched.size > 100 || window !== window.top || viewportSize() !== viewport
+          || scrollY < covered.top || scrollY + innerHeight > covered.bottom) return null;
+      // Rules that scripts add leave no record either.
+      const rules = engine.rules();
+      if (rules.relational || rules.count !== knownRules) return null;
+      const connected = (elements) => new Set([...elements].filter((element) => element.isConnected));
+      const region = within({ branches: connected(last.branches), around: connected(last.around), nested: [] });
+      const dirty = new Set(), starts = new Set(), grown = new Map();
+      const parentOf = (element) => element.parentElement ?? element.getRootNode().host ?? null;
+      // Rules can reach from an element to everything that follows it.
+      const following = (element) => {
+        for (let next = element.nextElementSibling; next; next = next.nextElementSibling) {
+          if (region.branches.has(next)) dirty.add(next);
+          else if (region.around.has(next)) return false;
+        }
+        return true;
+      };
+      for (const [target, change] of touched) {
+        if (!target.isConnected) continue;
+        if (target.nodeType === 1 && !document.body.contains(target) && target.getRootNode() === document) return null;
+        const element = target.nodeType === 1 ? target : target.host ?? null;
+        if (!element) return null;
+        const owner = region.owner(element), surrounds = region.around.has(element);
+        if (owner) {
+          dirty.add(owner);
+          // Only text and elements that were added can have made it grow.
+          if (!grown.has(owner)) grown.set(owner, new Set());
+          if (change.attributes || change.removed || target !== element) grown.set(owner, null);
+          else grown.get(owner)?.add(element);
+          if (owner === element && !following(element)) return null;
+          continue;
+        }
+        if (surrounds) {
+          if (change.attributes || change.text || !change.children || target !== element) return null;
+          for (const node of change.added) if (node.isConnected && node.parentNode === element) starts.add(node);
+          let middle = change.removed;
+          for (const node of starts) if (node.parentNode === element) {
+            const next = node.nextElementSibling;
+            if (next && !starts.has(next)) middle = true;
+            if (node.previousElementSibling && region.branches.has(node.previousElementSibling)) dirty.add(node.previousElementSibling);
+          }
+          if (middle) for (const branch of region.branches) if (branch.parentElement === element) dirty.add(branch);
+          continue;
+        }
+        let top = element;
+        while (top && !region.around.has(parentOf(top))) top = parentOf(top);
+        if (!top || change.attributes && !following(element)) return null;
+        starts.add(top);
+      }
+      for (const branch of region.branches) if (!dirty.has(branch) && layout.resized(branch)) dirty.add(branch);
+      for (const branch of dirty) if (branch.getElementsByTagName("*").length > (sizes.get(branch) ?? 0) * 2 + 20) return null;
+      const added = starts.size ? findRegion(covered, starts) : null;
+      const branches = new Set(region.branches), around = new Set(region.around);
+      for (const branch of added?.branches ?? []) { branches.add(branch); dirty.add(branch); }
+      for (const element of added?.around ?? []) around.add(element);
+      const nested = engine.roots().filter((root) => root.host);
+      const updated = within({ branches, around, nested });
+      for (const [branch, targets] of grown) if (targets && dirty.has(branch) && layout.grewFreely(branch, updated, targets)) dirty.delete(branch);
+      return { region: updated, dirty };
     };
     const ignoredSelector = `script,style,template,noscript,link,meta,br,${protection.semanticSelector},${protection.editorSelector}`;
     // Column widths follow every row of a table, so it cannot be split.
@@ -177,6 +256,7 @@
       timer = null;
       if (!certain && !stateful()) { states = new Map(); engine.completed(null, false); return; }
       certain = false;
+      for (const element of statesLeft()) touch(element).attributes = true;
       states = new Map();
       const started = now(), scrolling = beyond();
       let failure = null;
@@ -185,19 +265,27 @@
         const roots = engine.roots();
         attach(roots);
         for (const [frame, state] of resizedFrames) if (!framePainted(frame, state)) restoreFrame(frame);
+        const update = updateRegion();
         viewport = viewportSize();
         // Repairs above the reader stay in place, so what counts is the text
         // still to come, and that only once the reader sets off towards it.
-        covered = { top: scrollY - innerHeight / 4, bottom: scrollY + innerHeight * (travelling ? 2.5 : 1.25) };
-        let region = findRegion(covered), repainted = false;
+        if (!update) covered = { top: scrollY - innerHeight / 4, bottom: scrollY + innerHeight * (travelling ? 2.5 : 1.25) };
+        let region = update?.region ?? findRegion(covered);
+        last = region;
+        if (!update) knownRules = engine.rules().count;
+        touched = new Map();
+        wide = false;
         // A frame's height depends on everything in it.
         if (forced || window !== window.top) layout.forget();
         forced = false;
-        const difference = layout.compare(region);
-        ({ repainted } = difference);
+        const part = (branches) => within({ branches, around: region.around, nested: region.nested, everything: region.everything });
+        let difference = update && !update.dirty.size ? { changed: new Set(), repainted: new Set() } : layout.compare(update ? part(update.dirty) : region);
+        // A colour behind everything concerns every branch.
+        if (update && difference.around) { layout.forgetPaint(); difference = layout.compare(region); }
+        const { repainted } = difference, whole = region;
         if (difference.changed.size) {
           if (difference.changed.size < region.branches.size && !layout.entangled(region)) {
-            region = within({ branches: difference.changed, around: region.around, nested: region.nested, everything: region.everything });
+            region = part(difference.changed);
           }
           // Repair marks live in stylesheets of their own, before measuring.
           installStyles(roots);
@@ -207,12 +295,12 @@
             layout.repair(region, engine.resizes());
           });
         }
-        if (repainted) {
-          layout.repaint(findRegion(covered));
-        }
+        for (const branch of region.branches) sizes.set(branch, branch.getElementsByTagName("*").length);
+        const painted = [...repainted].filter((branch) => branch.isConnected && (region === whole ? !difference.changed.size : !region.branches.has(branch)));
+        if (painted.length) layout.repaint(within({ branches: new Set(painted), around: whole.around, nested: whole.nested, everything: whole.everything }));
         for (const element of scrolled) offsets.set(element, { left: element.scrollLeft, top: element.scrollTop });
         notifyFrameRequirement();
-      } catch (error) { failure = error; }
+      } catch (error) { failure = error; wide = true; }
       finally {
         measuring = false;
         engine.discard();
@@ -236,17 +324,34 @@
     // States that flip and return before the next pass leave nothing to do.
     let certain = false;
     let states = new Map();
+    // What the page changed since the last pass, unless that could be anything.
+    let wide = true;
+    let touched = new Map();
+    const touch = (element) => {
+      if (!touched.has(element)) touched.set(element, { attributes: false, text: false, children: false, removed: false, added: new Set() });
+      return touched.get(element);
+    };
     const received = (records) => {
-      for (const { type, target, attributeName, oldValue } of records) {
-        if (type !== "attributes") { certain = true; continue; }
+      for (const { type, target, attributeName, oldValue, addedNodes, removedNodes } of records) {
+        if (type === "characterData") { certain = true; if (target.parentNode) touch(target.parentNode).text = true; continue; }
+        if (type !== "attributes") {
+          certain = true;
+          const change = touch(target);
+          change.children = true;
+          for (const node of addedNodes) { if (node.nodeType === 1) change.added.add(node); else if (node.nodeType === 3 && /\S/.test(node.data)) change.text = true; }
+          for (const node of removedNodes) if (node.nodeType === 1) change.removed = true;
+          continue;
+        }
         if (!states.has(target)) states.set(target, new Map());
         if (!states.get(target).has(attributeName)) states.get(target).set(attributeName, oldValue);
       }
       // Incoming text is what the reader is waiting for.
       if (certain || stateful()) changed(records.some(({ addedNodes }) => [...addedNodes].some((node) => node.nodeType === 1)), true);
     };
-    const stateful = () => [...states].some(([element, attributes]) => element.isConnected
-      && [...attributes].some(([name, before]) => (element.getAttribute(name) ?? "") !== (before ?? "") || name === "hidden" && element.hidden === (before === null)));
+    const differs = ([element, attributes]) => element.isConnected
+      && [...attributes].some(([name, before]) => (element.getAttribute(name) ?? "") !== (before ?? "") || name === "hidden" && element.hidden === (before === null));
+    const stateful = () => [...states].some(differs);
+    const statesLeft = () => [...states].filter(differs).map(([element]) => element);
 
     // ---- Embedded frames -------------------------------------------------
 
