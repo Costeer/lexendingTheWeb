@@ -672,16 +672,31 @@
     // Text that only got longer needs no repair where it can simply flow: every
     // box around it grew with it, nothing is cut off, and everything else kept
     // its size. That holds in any font, so the page's own is not laid out.
-    const flows = (element, before) => {
+    const flows = (element, before, prose = false) => {
       const css = styleFor(element), inline = css.display === "inline";
       if (!/^(?:block|inline|list-item|flow-root|flex|grid)$/.test(css.display) || !/^(?:static|relative)$/.test(css.position) || css.cssFloat !== "none"
           || css.overflowX !== "visible" || css.overflowY !== "visible" || css.whiteSpace === "nowrap" || css.whiteSpace === "pre" || css.webkitLineClamp !== "none" && css.webkitLineClamp
-          || css.backgroundImage !== "none" || css.transform !== "none" || heading(element) || control(element) && !(inline && element.localName === "a")) return false;
+          || css.backgroundImage !== "none" || css.transform !== "none" || !prose && heading(element) || control(element) && !(inline && element.localName === "a")) return false;
       const box = boxFor(element);
       if (before && !inline && (Math.abs(before.width - box.width) > 0.25 || box.height < before.height - 0.25)) return false;
       if (!inline && (element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1)) return false;
       const text = bounds(directTextRects(element));
-      return !text || inline || text.left >= box.left - 1 && text.right <= box.right + 1 && text.top >= box.top - 2 && text.bottom <= box.bottom + 2;
+      if (!text) return true;
+      // Low lines let their letters stick out, which the block has to hold.
+      let block = element;
+      while (block && styleFor(block).display === "inline") block = ancestor(block);
+      const room = block ? boxFor(block) : box;
+      return text.left >= room.left - 1 && text.right <= room.right + 1 && text.top >= room.top - 1 && text.bottom <= room.bottom + 1;
+    };
+    // A neighbour that spills over or floats can lie on what comes next to it.
+    const calmAround = (element, calm) => {
+      const siblings = ancestor(element)?.children ?? [], next = [element.previousElementSibling, element.nextElementSibling];
+      const stays = (sibling) => {
+        const css = styleFor(sibling);
+        return /^(?:static|relative)$/.test(css.position) && css.cssFloat === "none" && (css.overflowY !== "visible" || sibling.scrollHeight <= sibling.clientHeight + 1);
+      };
+      return (siblings.length <= 16 ? [...siblings] : next).every((sibling) => !sibling || sibling === element || !(sibling instanceof HTMLElement)
+        || styleFor(sibling).display === "none" || !edits.has(sibling) && (next.includes(sibling) ? calm(sibling) : stays(sibling)));
     };
     const grewFreely = (branch, region, targets) => withMeasurements(() => {
       const before = traces.get(branch);
@@ -692,7 +707,7 @@
         for (let depth = 0; current && current !== document.body && depth < 12 && !growing.has(current); depth++, current = ancestor(current)) {
           // A panel with a scrollbar takes any amount of text.
           if (!branch.contains(current) && /auto|scroll/.test(styleFor(current).overflowY)) break;
-          if (edits.has(current) || !flows(current, before.boxes.get(current))) return false;
+          if (edits.has(current) || !flows(current, before.boxes.get(current)) || !calmAround(current, () => true)) return false;
           growing.add(current);
         }
       }
@@ -715,18 +730,63 @@
         const box = boxFor(element);
         if (Math.abs(box.width - old.width) > 0.25 || Math.abs(box.height - old.height) > 0.25 || Math.abs(box.left - old.left) > 0.25) return false;
       }
-      // Colours are the page's own, whatever the font.
-      if (added.length) {
+      accept(branch, added, [...before.others, ...added]);
+      return true;
+    });
+    // Colours are the page's own, whatever the font.
+    const accept = (branch, texts, others) => {
+      if (texts.length) {
         baseline = new Map(); textElements = new Set(); slotted = new Set(); scopes = [branch];
-        for (const element of added) {
+        for (const element of texts) {
           const state = captureSnapshot(element);
           if (state) { baseline.set(element, state); textElements.add(element); known.set(element, state); }
         }
         repairSolidContrast();
       }
-      traces.set(branch, trace(branch, [branch], [...before.others, ...added]));
+      traces.set(branch, trace(branch, [branch], others));
+    };
+    // The same goes for plain prose that is seen for the first time: blocks of
+    // words above each other, in boxes that hold all of them. Words wrap as
+    // the page's author wanted them to, so there is nothing to compare.
+    const proseLimit = 400;
+    const isProse = (branch, region) => withMeasurements(() => {
+      if (branch.shadowRoot || [...region.nested].some((root) => region.owner(root.host) === branch)) return false;
+      const elements = [branch, ...branch.getElementsByTagName("*")];
+      if (elements.length > proseLimit || branch.matches(unproseSelector) || branch.querySelector(unproseSelector)) return false;
+      if (/\p{Script=Hangul}/u.test(branch.textContent)) return false;
+      const stacked = (element) => {
+        const css = styleFor(element);
+        return /^(?:block|inline|list-item|flow-root)$/.test(css.display) || element.childElementCount === 1 && /^(?:flex|grid)$/.test(css.display);
+      };
+      // Large words are made smaller where they would break.
+      const holdsWords = (element) => {
+        const css = styleFor(element), size = parseFloat(css.fontSize);
+        if (size < 28 && !element.closest("h1,h2,h3,h4,h5,h6,[role='heading'],a[href]")) return true;
+        let block = element;
+        while (block !== branch && styleFor(block).display === "inline") block = block.parentElement;
+        const room = boxFor(block).width - (parseFloat(styleFor(block).paddingLeft) || 0) - (parseFloat(styleFor(block).paddingRight) || 0) - 8;
+        return element.textContent.split(/\s+/).every((word) => word.length * size * 0.9 < room);
+      };
+      for (const element of elements) {
+        if (edits.has(element) || !(element instanceof HTMLElement)) return false;
+        if (protection.protected(element)) { if (styleFor(element).display !== "inline") return false; continue; }
+        if (element.localName === "br") continue;
+        if (!stacked(element) || !flows(element, null, true)) return false;
+      }
+      if (!calmAround(branch, (element) => stacked(element) && flows(element, null, true))) return false;
+      let parent = ancestor(branch);
+      for (let depth = 0; parent && parent !== document.body && parent !== document.documentElement && depth < 10; depth++, parent = ancestor(parent)) {
+        const css = styleFor(parent);
+        if (edits.has(parent) || !stacked(parent)) return false;
+        if (/auto|scroll/.test(css.overflowY)) { if (css.backgroundImage !== "none") return false; break; }
+        if (!flows(parent, null, true) || parent.parentElement !== document.body && !calmAround(parent, (element) => stacked(element) && flows(element, null, true))) return false;
+      }
+      const texts = [...textElementsIn(branch)];
+      if (!texts.every(holdsWords)) return false;
+      accept(branch, texts, elements.filter((element) => !protection.protected(element)));
       return true;
     });
+    const unproseSelector = "img,video,canvas,svg,iframe,object,embed,picture,table,button,input,select,textarea,label,summary,slot,marquee,[role='button'],[contenteditable]";
     // Which branches need another look, and which only changed colours.
     const compare = (region) => withMeasurements(() => {
       const changed = new Set();
@@ -1970,7 +2030,7 @@
       finally { pristine = false; }
       if (region) remember(region);
     });
-    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, releaseCopies, release, collecting, compare, resized, grewFreely, forgetPaint, forget, entangled, repaint,
+    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, releaseCopies, release, collecting, compare, resized, grewFreely, isProse, forgetPaint, forget, entangled, repaint,
       refresh: (roots) => { capture(roots); repair(); } });
   };
 

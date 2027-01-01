@@ -106,9 +106,9 @@
       };
       if (starts) {
         // New content says for itself whether any of it reaches the screen.
-        for (const start of starts) if (!protection.protected(start)) {
-          const inside = start.getElementsByTagName("*");
-          if (inside.length > 200) { look(document); break; }
+        const contents = [...starts].map((start) => start.getElementsByTagName("*"));
+        if (contents.reduce((count, { length }) => count + length, 0) > 60) look(document);
+        else for (const inside of contents) {
           for (const element of inside) {
             const box = element.getBoundingClientRect();
             if (box.width && box.height && box.bottom >= from && box.top <= to) for (let current = element; current && !shown.has(current); current = current.parentElement) shown.add(current);
@@ -283,6 +283,8 @@
         // A colour behind everything concerns every branch.
         if (update && difference.around) { layout.forgetPaint(); difference = layout.compare(region); }
         const { repainted } = difference, whole = region;
+        // A frame has to know how high its text was in the page's own font.
+        if (window === window.top) for (const branch of difference.changed) if (layout.isProse(branch, region)) difference.changed.delete(branch);
         if (difference.changed.size) {
           if (difference.changed.size < region.branches.size && !layout.entangled(region)) {
             region = part(difference.changed);

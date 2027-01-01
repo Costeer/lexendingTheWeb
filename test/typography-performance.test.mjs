@@ -49,7 +49,8 @@ test("startup paints loaded Lexend before any full-page layout work", async () =
       globalThis.__layoutWork = 0;
       globalThis.LexendLayout = { create: (options) => {
         const layout = create(options);
-        return { ...layout,
+        // Plain prose would not be measured at all, and hide repeated work.
+        return { ...layout, isProse: () => false,
           capture: (...args) => { __layoutWork++; return layout.capture(...args); },
           repair: (...args) => { __layoutWork++; return layout.repair(...args); }
         };

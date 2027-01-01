@@ -48,7 +48,8 @@ const prepare = async (html, { before, inspect = false, layoutRepair = true } = 
       const create = LexendLayout.create;
       globalThis.__layoutCalls = { capture: 0, repair: 0 };
       globalThis.LexendLayout = { create: (...args) => {
-        const owner = { ...create(...args) };
+        // Counted as measurements, which plain prose would not need.
+        const owner = { ...create(...args), isProse: () => false };
         for (const name of ["capture", "repair"]) {
           const run = owner[name];
           owner[name] = (...values) => { __layoutCalls[name]++; return run(...values); };

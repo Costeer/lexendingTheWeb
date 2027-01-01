@@ -732,9 +732,17 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
     // it in names and slots. Without either, one can only be a plain element
     // that came with a shadow tree, which is rare enough to look for later.
     if (components || document.querySelector(":not(:defined),[slot]")) convertComponents();
-    else (globalThis.requestIdleCallback ?? setTimeout)(() => { if (rules && !components) convertComponents(plainHosts); });
+    else if (!looking) {
+      looking = true;
+      (globalThis.requestIdleCallback ?? setTimeout)(() => {
+        looking = false;
+        if (rules && !components) guarded(() => convertComponents(plainHosts));
+        notifyState();
+      }, globalThis.requestIdleCallback ? { timeout: 1000 } : 0);
+    }
     discardOwnRecords();
   };
+  let looking = false;
   const plainHosts = "article,aside,blockquote,div,footer,h1,h2,h3,h4,h5,h6,header,main,nav,p,section,span";
   const convertComponents = (hosts = "*") => {
     for (const element of document.querySelectorAll(hosts)) if (element.shadowRoot && !rootSheets.has(element.shadowRoot)) convertRoot(element.shadowRoot);
@@ -1474,7 +1482,7 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
 
   const pageState = () => ({
     ready: settingsLoaded && settingsLoadError === null,
-    pending: initializing || parser !== null || restoringChanges !== null || hasWork() || repairLoading || repair?.pending() === true,
+    pending: initializing || parser !== null || looking || restoringChanges !== null || hasWork() || repairLoading || repair?.pending() === true,
     refreshRevision,
     healthy: settingsLoaded && settingsLoadError === null && lastError === null,
     error: settingsLoadError ?? lastError,

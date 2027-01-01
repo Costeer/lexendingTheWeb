@@ -88,7 +88,8 @@ const prepare = async (context, saved = { enabled: true, scope: "all", textScale
     requestAnimationFrame(watchFrames);
     LexendLayout = { create: (options) => {
       const layout = create(options);
-      return { ...layout, capture: (...args) => {
+      // These tests follow measurements, which plain prose would not need.
+      return { ...layout, isProse: () => false, capture: (...args) => {
         // Record the actual preload promises, rather than inferring their
         // completion from whichever font faces this capture currently uses.
         if (startupDeadline) startupDeadlineEvents.push({ kind: "capture" });
