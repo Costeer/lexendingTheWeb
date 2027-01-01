@@ -8,7 +8,7 @@ Run `npm ci` first, and `npx playwright install chromium` once per machine.
 | --- | --- | --- |
 | Anything | `npm test` and `npm run check` | 1.5 min |
 | Popup, Settings or About | `npm run test:ui:container` | 30 s |
-| `src/content.js`, `src/adaptive-layout.js` or `src/shadow-discovery.js` | `npm run test:performance:quick` | 30 s |
+| `src/content.js`, `src/protection.js`, `src/repair.js`, `src/adaptive-layout.js` or `src/shadow-discovery.js` | `npm run test:performance:quick` | 30 s |
 | Page behaviour, storage or manifests | `npm run package`, then `npm run test:browser -- firefox` and `-- chrome` | 20 s each |
 | Page behaviour, before handing it over | `npm run test:performance` | 4 to 20 min |
 

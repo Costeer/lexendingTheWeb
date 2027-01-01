@@ -6,7 +6,7 @@ import { chromium } from "playwright";
 import { replaceExactlyOnce } from "./helpers/conversation.mjs";
 
 const layoutSource = await readFile(new URL("../src/adaptive-layout.js", import.meta.url), "utf8");
-const controlsSource = await readFile(new URL("../src/adaptive-controls.js", import.meta.url), "utf8");
+const controlsSource = await readFile(new URL("../src/protection.js", import.meta.url), "utf8") + await readFile(new URL("../src/adaptive-controls.js", import.meta.url), "utf8");
 const skip = "if (measurements !== null && measurements === settledContainerMeasurements) return;";
 const settle = "settledContainerMeasurements = before !== null && before === measurements ? before : null;";
 const variant = (kind) => {
@@ -64,7 +64,7 @@ const runtimeReading = async (kind) => {
       });
       globalThis.__original = document.body.innerHTML;
     });
-    for (const name of ["settings", "adaptive-controls", "adaptive-layout", "content"]) {
+    for (const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"]) {
       await page.addScriptTag({ content: name === "adaptive-layout" ? variant(kind)
         : await readFile(new URL(`../src/${name}.js`, import.meta.url), "utf8") });
     }

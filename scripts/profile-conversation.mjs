@@ -63,17 +63,9 @@ try {
   await client.send('Profiler.enable');
   await client.send('Profiler.start');
   await client.send('Tracing.start', { categories: 'devtools.timeline,v8,disabled-by-default-devtools.timeline', transferMode: 'ReturnAsStream' });
-  for (const name of ['settings', 'adaptive-controls', 'adaptive-layout', 'content']) {
+  for (const name of ['settings', 'protection', 'adaptive-controls', 'adaptive-layout', 'repair', 'content']) {
     let source = await readFile(resolve(sourceRoot, `src/${name}.js`), 'utf8');
-    if (name === 'content') {
-      source = instrumentContent(source);
-      if (process.env.LEXEND_STYLE_SAMPLES === 'true') source = source.replace('__probe.deliveries++;', `__probe.deliveries++;
-        for (const m of mutations) if (m.attributeName === 'style') {
-          __probe.styleSamples ??= [];
-          __probe.styleSamples.push({old:m.oldValue, current:m.target.getAttribute('style')});
-          if (__probe.styleSamples.length > 16) __probe.styleSamples.shift();
-        }`);
-    }
+    if (name === 'content') source = instrumentContent(source);
     await page.addScriptTag({ content: source + '\n//# sourceURL=lexend/' + name + '.js' });
   }
   const probe = () => page.evaluate(() => ({ state: __state(), ...__probe, collections: __collections(), authorWrites: __authorWrites }));
@@ -132,7 +124,7 @@ try {
     extensionEvidence: await page.evaluate(() => ({ darkReader: document.documentElement.getAttribute('data-darkreader-mode'),
       stylus: Boolean(document.querySelector('style.stylus')) })), samples, memory, streaming };
   await writeFile(resolve(output, 'summary.json'), JSON.stringify(summary, null, 2));
-  console.log(JSON.stringify({ output, refreshes: samples.at(-1).probe.calls.refresh, memory, streaming }, null, 2));
+  console.log(JSON.stringify({ output, work: { inspected: samples.at(-1).probe.inspected, conversions: samples.at(-1).probe.conversions }, memory, streaming }, null, 2));
 } finally {
   await browser?.close();
   await rm(profileDir, { recursive: true, force: true });

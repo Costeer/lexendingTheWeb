@@ -118,7 +118,7 @@ test("content script reacts to page and settings changes", async () => {
   assert.match(contentSource, /data-lexend-ignore/);
   assert.match(contentSource, /data-lexend-text/);
   assert.match(contentSource, /getComputedStyle\(element\)/);
-  assert.match(contentSource, /LexendLayout/);
+  assert.match(contentSource, /LexendRepair/);
   assert.match(contentSource, /LEXEND_GET_STATE/);
   assert.match(popupSource, /LEXEND_GET_STATE/);
 });

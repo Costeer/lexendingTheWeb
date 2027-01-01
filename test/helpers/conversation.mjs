@@ -34,61 +34,31 @@ export const replaceExactlyOnce = (source, needle, replacement, label = needle) 
   return source.replace(needle, () => replacement);
 };
 
-const names = ['applyIncomingFonts', 'refresh', 'queueRefresh', 'invalidateAutoContent',
-  'measureTypography', 'applyTypography', 'retainOverwrittenTypography', 'notifyFrameRequirement'];
 export const contentProbeAnchors = {
-  ...Object.fromEntries(names.map(name => [name, `const ${name} =`])),
-  deliveries: '    if (!isActive()) return;\n    // Frameworks',
-  incomingNodes: '    observer.disconnect();\n    try {\n      applyToRoot(document.documentElement);',
-  initialization: '  start()'
+  inspected: '    checked.add(element);\n    const style = getComputedStyle(element)',
+  conversions: '  const convertAll = () => {\n',
+  flushes: '  const flushChanges = () => {\n',
+  initialization: '  start().finally('
 };
 
 // Test/profiling instrumentation only: the production script exposes no DOM
-// references or global counters. Timings are inclusive and must not be summed.
+// references or global counters.
 export const instrumentContent = (source) => {
-  const insert = (label, replacement) => {
-    source = replaceExactlyOnce(source, contentProbeAnchors[label], replacement, label);
+  const insert = (label, code, { before = false } = {}) => {
+    const anchor = contentProbeAnchors[label];
+    source = replaceExactlyOnce(source, anchor, before ? code + anchor : anchor + code, label);
   };
-  let wrappers = '';
-  for (const name of names) {
-    insert(name, `const original_${name} =`);
-    wrappers += `const ${name} = (...args) => {
-      const start = performance.now(), s = __probe.calls.${name} ??= {count:0, ms:0, max:0};
-      s.count++;
-      try { return original_${name}(...args); }
-      finally { const ms = performance.now()-start; s.ms+=ms; s.max=Math.max(s.max,ms); }
-    };\n`;
-  }
-  insert('deliveries', `
-    __probe.deliveries++;
-    for (const m of mutations) {
-      const key = m.type + ':' + (m.attributeName ?? '');
-      __probe.mutations[key] = (__probe.mutations[key] ?? 0) + 1;
-      const target = m.target.nodeName + '#' + (m.target.id ?? '');
-      __probe.targets[target] = (__probe.targets[target] ?? 0) + 1;
-    }
-    if (!isActive()) return;
-    // Frameworks`);
-  insert('incomingNodes', `
-    for (const branch of branches) __probe.incomingNodes += 1 + branch.querySelectorAll('*').length;
-    observer.disconnect();
-    try {
-      applyToRoot(document.documentElement);`);
-  insert('initialization', `
-    globalThis.__probe = {calls:{}, mutations:{}, targets:{}, deliveries:0, incomingNodes:0};
-    ${wrappers}
-    globalThis.__collections = () => ({
-      managed: managedElements.size,
-      detached: [...managedElements.keys()].filter(e => !e.isConnected).length,
-      eligibleRoots: eligibleTextRoots.size,
-      eligibleDetached: [...eligibleTextRoots.values()].reduce((n, elements) => n + [...elements].filter(e => !e.isConnected).length, 0),
-      styledRoots: styledRoots.size,
-      detachedRoots: [...styledRoots].filter(e => !e.isConnected).length,
-      knownAuto: knownAutoContent.size,
-      detachedAuto: [...knownAutoContent.keys()].filter(e => !e.isConnected).length,
-      frames: resizedFrames.size,
-      authorFamilies: authorFontFamilies.size
-    });
-    start()`);
+  insert('inspected', '    __probe.inspected++;\n', { before: true });
+  insert('conversions', '    __probe.conversions++;\n');
+  insert('flushes', '    __probe.flushes++;\n');
+  insert('initialization', `  globalThis.__probe = { inspected: 0, conversions: 0, flushes: 0 };
+  globalThis.__collections = () => ({
+    roots: liveRoots().length,
+    detachedRoots: liveRoots().filter(root => !root.isConnected).length,
+    overrides: inlineOverrides.size,
+    detachedOverrides: [...inlineOverrides.keys()].filter(element => !element.isConnected).length,
+    queued: incoming.size + changedText.size + reconvert.size + recheck.size
+  });
+`, { before: true });
   return source;
 };

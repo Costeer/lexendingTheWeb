@@ -1,21 +1,5 @@
 (() => {
   "use strict";
-  // An editing surface owns its serialization, including read-only islands.
-  // Native contenteditable inheritance stops at false; our ownership boundary
-  // deliberately does not, because those islands are still saved by the editor.
-  const editorSelector = "[contenteditable='true' i],[contenteditable=''],[contenteditable='plaintext-only' i],[role='textbox'][aria-multiline='true'],.CodeMirror,.cm-editor,.monaco-editor,.ace_editor,.code-editor";
-  const semanticSelector = "pre,code,kbd,samp,math,svg,[data-lexend-ignore],[role='img']";
-  const editorDocument = () => document.designMode?.toLowerCase() === "on";
-  const within = (element, selector) => {
-    if (editorDocument()) return true;
-    for (let current = element; current; current = current.getRootNode()?.host ?? null) {
-      if (current.closest?.(selector)) return true;
-    }
-    return false;
-  };
-  const editorOwned = (element) => within(element, editorSelector);
-  globalThis.LexendProtection = Object.freeze({ editorSelector, semanticSelector, editorDocument, editorOwned,
-    protected: (element) => within(element, `${semanticSelector},${editorSelector}`) });
   const EPSILON = 2;
   const interactive = (element) => element.matches("button,a[href],[role='button']");
   const excluded = (element) => globalThis.LexendProtection.protected(element);
@@ -564,6 +548,10 @@
     for (const parent of floatParents) {
       const css = getComputedStyle(parent);
       if (css.display.includes("grid") || css.display.includes("flex")) continue;
+      // Look for floats before measuring what may be a feed of thousands.
+      let floats = 0;
+      for (const child of parent.children) if (baseline.has(child) && getComputedStyle(child).cssFloat !== "none") floats++;
+      if (floats < 4) continue;
       const runs = [], children = [...parent.children].filter((child) => snapshot(child));
       let run = [];
       for (const child of children) {

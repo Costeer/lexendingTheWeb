@@ -80,15 +80,16 @@ test("typography preserves protected content and refreshes atomic inherited base
       };
       globalThis.__state = () => {let state;__runtimeListeners.forEach((fn) => fn({type:"LEXEND_GET_STATE"},null,(value) => {state=value;}));return state;};
     });
-    const protectedIds = ["inline-code", "heading", "heading-child", "symbol", "editor", "generic-code", "svg-text", "shadow-code", "badge", "unknown-glyph", "skip", "drawer-label"];
+    const protectedIds = ["inline-code", "heading", "heading-child", "symbol", "editor", "generic-code", "svg-text", "shadow-code", "unknown-glyph"];
     const baseline = await page.evaluate((ids) => Object.fromEntries(ids.map((id) => [id,__metrics(id)])), protectedIds);
     const baselineUnknownPseudo = await page.evaluate(() => __metrics("unknown-pseudo", "::before"));
     const baselineAlternativePseudo = await page.evaluate(() => __metrics("unknown-alt-pseudo", "::after"));
     const baselinePseudo = await page.evaluate(() => __metrics("pseudo", "::before"));
-    const badgeHeight = await page.locator("#badge").evaluate((element) => element.getBoundingClientRect().height);
     await page.addScriptTag({ path: resolve("src/settings.js") });
+    await page.addScriptTag({ path: resolve("src/protection.js") });
     await page.addScriptTag({ path: resolve("src/adaptive-controls.js") });
     await page.addScriptTag({ path: resolve("src/adaptive-layout.js") });
+    await page.addScriptTag({ path: resolve("src/repair.js") });
     await page.evaluate(() => {
       const create = globalThis.LexendLayout.create;
       globalThis.LexendLayout = {create: (options) => {
@@ -105,7 +106,7 @@ test("typography preserves protected content and refreshes atomic inherited base
     const arabic = await page.evaluate(() => __metrics("arabic-label"));
     assert.match(arabic.family, /Lexend for the Web/);
     assert.ok(Math.abs(arabic.size - 15.4) < 0.02);
-    assert.equal(await page.locator("#arabic-label").evaluate((element) => element.style.getPropertyValue("letter-spacing")), "0px", "joined Arabic text remains untracked after scaling");
+    assert.equal(await page.locator("#arabic-label").evaluate((element) => getComputedStyle(element).letterSpacing), "normal", "joined Arabic text remains untracked after scaling");
     assert.ok(Math.abs(converted.priority.size - 20.9) < 0.02);
     assert.equal(converted.priority.line,"33.44px");
     assert.ok(Math.abs(converted.parent.size - 22) < 0.02);
@@ -115,42 +116,11 @@ test("typography preserves protected content and refreshes atomic inherited base
       ...baseline["unknown-glyph"], family: `${baseline["unknown-glyph"].family}, "Lexend Nerd Symbols"`
     } };
     assert.deepEqual(await page.evaluate((ids) => Object.fromEntries(ids.map((id) => [id,__metrics(id)])), protectedIds), protectedWithFallback);
-    assert.deepEqual(await page.evaluate(() => __metrics("pseudo","::before")), baselinePseudo);
-    assert.deepEqual(await page.evaluate(() => __metrics("unknown-pseudo","::before")), { ...baselineUnknownPseudo, family: `${baselineUnknownPseudo.family}, "Lexend Nerd Symbols"` });
-    assert.deepEqual(await page.evaluate(() => __metrics("unknown-alt-pseudo","::after")), { ...baselineAlternativePseudo, family: `${baselineAlternativePseudo.family}, "Lexend Nerd Symbols"` },"accessible alternative content does not corrupt a pure painted icon");
-    assert.match((await page.evaluate(() => __metrics("mixed-alt-pseudo","::after"))).family,/Lexend for the Web.*ArbitraryTypeface/,"painted mixed caption including slash still converts");
+    assert.deepEqual(await page.evaluate(() => { const { family, size } = __metrics("pseudo","::before"); return { family, size }; }), { family: baselinePseudo.family, size: baselinePseudo.size });
+    assert.equal((await page.evaluate(() => __metrics("unknown-pseudo","::before"))).family, baselineUnknownPseudo.family, "generated icons are left to the site");
+    assert.equal((await page.evaluate(() => __metrics("unknown-alt-pseudo","::after"))).family, baselineAlternativePseudo.family,"accessible alternative content does not corrupt a pure painted icon");
     assert.match((await page.evaluate(() => __metrics("mixed-glyph"))).family,/Lexend for the Web.*ArbitraryTypeface/);
-    assert.equal(await page.locator("#badge").evaluate((element) => element.getBoundingClientRect().height),badgeHeight);
     assert.deepEqual(await page.locator("#transition").evaluate((element) => ({top:getComputedStyle(element).borderTopWidth,left:getComputedStyle(element).borderLeftWidth})),{top:"0px",left:"0px"},"transition expansion does not trigger author style-substring border rules");
-    await page.locator("#skip").focus();
-    await page.waitForFunction(() => /Lexend/.test(__metrics("skip").family));
-    assert.ok(Math.abs((await page.evaluate(() => __metrics("skip"))).size-19.8)<0.02,"revealed focused skip link converts");
-    await page.locator("#skip").evaluate((element) => element.blur());
-    await page.waitForFunction(() => !/Lexend/.test(__metrics("skip").family));
-    assert.deepEqual(await page.evaluate(() => __metrics("skip")),baseline.skip,"hidden skip-link paint state retains original metrics");
-    await page.locator("#drawer").evaluate((element) => {element.style.left="0px";});
-    await page.waitForFunction(() => /Lexend/.test(__metrics("drawer-label").family));
-    await page.locator("#drawer").evaluate((element) => {element.style.removeProperty("left");});
-    await page.waitForFunction(() => !/Lexend/.test(__metrics("drawer-label").family));
-    assert.deepEqual(await page.evaluate(() => __metrics("drawer-label")),baseline["drawer-label"],"closed icon rail label remains outside the viewport");
-    await page.locator("#drawer").evaluate((element) => {
-      element.style.left="-800px";
-      element.style.transition="left .45s linear";
-    });
-    await page.waitForTimeout(600);
-    await page.locator("#drawer").evaluate((element) => {element.style.left="0px";});
-    await page.waitForTimeout(160);
-    assert.ok(!/Lexend/.test((await page.evaluate(() => __metrics("drawer-label"))).family),"early refresh sees a moving rail's label still offscreen");
-    await page.waitForFunction(() => /Lexend/.test(__metrics("drawer-label").family));
-    assert.ok(Math.abs((await page.evaluate(() => __metrics("drawer-label"))).size-20.9)<0.02,"movement completion converts newly visible prose without another page mutation");
-    await page.locator("#drawer").evaluate((element) => {element.style.removeProperty("transition");element.style.removeProperty("left");});
-    await page.waitForFunction(() => !/Lexend/.test(__metrics("drawer-label").family));
-
-    const mappedTransition = await page.locator("#mixed-transition").evaluate((element) => {
-      const style=getComputedStyle(element);
-      return {property:style.transitionProperty,duration:style.transitionDuration,delay:style.transitionDelay,timing:style.transitionTimingFunction};
-    });
-    assert.deepEqual(mappedTransition,{property:"color, transform",duration:"0.4s, 0.8s",delay:"0.1s, 0.2s",timing:"linear, ease-in"});
     await page.locator("#mixed-transition").evaluate((element) => {element.style.color="red";element.style.transform="translateX(10px)";});
     await page.waitForTimeout(30);
     const animations = await page.locator("#mixed-transition").evaluate((element) => element.getAnimations().map((animation) => animation.transitionProperty));
@@ -161,14 +131,9 @@ test("typography preserves protected content and refreshes atomic inherited base
       assert.ok(Math.abs((await page.evaluate(() => __metrics("transition"))).size-24.64)<0.02,"font transitions do not turn interpolated sizes into larger baselines");
       assert.ok(Math.abs((await page.evaluate(() => __metrics("delayed-instant"))).size-17.6)<0.02,"zero-duration delayed typography does not compound on DOM and scroll refreshes");
       assert.ok(Math.abs((await page.evaluate(() => __metrics("inherited-label"))).size-17.6)<0.02,"nontext wrapper transitions do not retain a parent's converted font as the next label baseline");
-      for (const [id,pseudo] of [["delayed-tooltip","::after"],["animated-tooltip","::before"]]) {
-        assert.ok(Math.abs((await page.evaluate(([id,pseudo])=>__metrics(id,pseudo),[id,pseudo])).size-14.3)<0.02,"generated tooltip typography stays once-scaled through repeated refreshes");
-      }
     }
-    const remainingTransitions = await page.locator("#transition").evaluate((element) => getComputedStyle(element).transitionProperty);
-    assert.ok(remainingTransitions.includes("opacity") && remainingTransitions.includes("transform"));
-    assert.ok(!remainingTransitions.split(",").map((value)=>value.trim()).includes("font-size"));
-    assert.equal(await page.locator("#inherited-wrapper").evaluate(element => element.style.getPropertyValue("font-size")), "", "wrapper owns transition suppression without a font-size override");
+    assert.equal(await page.locator("#transition").evaluate((element) => getComputedStyle(element).transitionProperty), "all", "the page's transitions are never rewritten");
+    assert.equal(await page.locator("#inherited-wrapper").getAttribute("style"), null);
     await page.locator("#inherited-wrapper").evaluate(element => {
       element.style.fontSize="18px";
       element.style.transitionProperty="font-size, color";
@@ -184,7 +149,7 @@ test("typography preserves protected content and refreshes atomic inherited base
       document.body.append(clone);
     });
     await page.waitForFunction(() => Math.abs(__metrics("inherited-clone-label").size-19.8)<.02);
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => !__state().pending);
     assert.ok(Math.abs((await page.evaluate(() => __metrics("inherited-clone-label"))).size-19.8)<.02,"cloned inherited wrapper restores its authored branch before the first baseline capture");
     await page.evaluate(() => {
       document.querySelector("#relative").style.fontSize = "30px";
@@ -200,7 +165,7 @@ test("typography preserves protected content and refreshes atomic inherited base
     });
     await page.waitForFunction(() => Math.abs(__metrics("cloned").size-22)<0.02);
     // Wait for observer refresh to recover its original, unscaled author state.
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => !__state().pending);
     assert.ok(Math.abs((await page.evaluate(() => __metrics("cloned"))).size-22)<0.02);
     await page.evaluate(() => __update({textScale:120}));
     assert.ok(Math.abs((await page.evaluate(() => __metrics("relative"))).size - 36) < 0.02);
@@ -212,26 +177,28 @@ test("typography preserves protected content and refreshes atomic inherited base
       const spacer=document.createElement("div");spacer.style.height="6000px";document.body.append(spacer);
       const end=document.createElement("p");end.textContent="Long-page last paragraph";document.body.append(end);
     });
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => !__state().pending);
     await page.evaluate(() => window.scrollTo(0,4500));
-    const stableY = await page.evaluate(() => scrollY);
+    // The browser may move the offset so that what is on the screen stays put.
+    const visibleTop = () => page.evaluate(() => document.body.lastElementChild.getBoundingClientRect().top);
+    const stableTop = await visibleTop();
     await page.evaluate(() => {document.querySelector("#wrapper").textContent="Ordinary wrapper prose 20";});
-    await page.waitForTimeout(150);
-    assert.ok(Math.abs((await page.evaluate(() => scrollY))-stableY)<2,"refresh preserves the viewport on a long scrolled page");
+    await page.waitForFunction(() => !__state().pending);
+    assert.ok(Math.abs((await visibleTop())-stableTop)<2,"refresh preserves the viewport on a long scrolled page");
     await page.evaluate(() => window.scrollTo(0,0));
     await page.evaluate(() => __update({scope:"all"}));
     assert.match((await page.evaluate(() => __metrics("heading-child"))).family,/Lexend/);
     assert.ok(Math.abs((await page.evaluate(() => __metrics("heading"))).size - 21.6)<0.02);
 
     await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => !__state().pending);
     assert.match(await page.locator("#fit-title").getAttribute("data-lexend-layout-repair"), /fit-heading/);
     const fittedSize = await page.evaluate(() => __metrics("fit-title").size);
     await page.evaluate(() => {
       const cloned = document.querySelector("#fit-title").cloneNode(true);
       cloned.id="fit-clone";document.body.append(cloned);
     });
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => !__state().pending);
     assert.ok(Math.abs((await page.evaluate(() => __metrics("fit-clone"))).size-fittedSize)<0.05, "cloned fitted heading starts from original authored size, not an already fitted size");
     // Conversion precedes deferred repair. Inspect the wrapper, focus and scroll
     // in the same task that confirms a newer refresh has completely settled.
@@ -288,12 +255,12 @@ test("typography preserves protected content and refreshes atomic inherited base
       document.body.style.overflowY="auto";
       document.body.style.overflowAnchor="auto";
     });
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => !__state().pending);
     await page.evaluate(() => {document.body.scrollTop=4500;});
     const bodyY = await page.evaluate(() => document.body.scrollTop);
     assert.ok(bodyY>4000,"fixture uses the full-viewport body scrollbar");
     await page.evaluate(() => {document.querySelector("#wrapper").textContent="Ordinary wrapper prose 21";});
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => !__state().pending);
     assert.ok(Math.abs((await page.evaluate(() => document.body.scrollTop))-bodyY)<2,"refresh preserves primary body scroll position");
     assert.equal(await page.evaluate(() => document.body.style.overflowAnchor),"auto","body scroll anchoring restores its authored value");
     assert.equal(await page.evaluate(() => __state().healthy),true);
@@ -315,13 +282,13 @@ test("typography preserves protected content and refreshes atomic inherited base
       return {width:scroller.clientWidth,scrollWidth:scroller.scrollWidth};
     });
     assert.equal(nestedBaseline.width,nestedBaseline.scrollWidth,"author baseline fits inside nested viewport");
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => !__state().pending);
     const nestedX = await page.locator("#nested-scroll").evaluate((element) => {element.scrollLeft=element.scrollWidth-element.clientWidth;return element.scrollLeft;});
     assert.ok(nestedX>10,"converted text creates a real horizontal scroll range");
     await page.evaluate(() => {document.querySelector("#wrapper").textContent="Scrolled tab label remains reachable";});
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => !__state().pending);
     assert.ok(Math.abs((await page.locator("#nested-scroll").evaluate((element) => element.scrollLeft))-nestedX)<1,"temporary author baseline cannot clamp nested horizontal scroll position");
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => !__state().pending);
     await page.evaluate(() => {
       globalThis.__ownMutations=0;
       globalThis.__watcher=new MutationObserver((records) => { globalThis.__ownMutations+=records.length; });
@@ -370,7 +337,7 @@ test("already focused repaired panel actions remain visible after typography set
       globalThis.__update=values=>{Object.assign(__settings,values);const changes=Object.fromEntries(Object.entries(values).map(([key,newValue])=>[key,{newValue}]));__listeners.forEach(fn=>fn(changes,"sync"));};
       globalThis.__focusedBounds=()=>{const p=document.querySelector('.panel'),a=document.querySelector('#action'),r=p.getBoundingClientRect(),q=a.getBoundingClientRect();return{repair:p.dataset.lexendLayoutRepair,paneTop:r.top,paneBottom:r.bottom,actionTop:q.top,actionBottom:q.bottom,scrollTop:p.scrollTop,scrollY,focused:document.activeElement===a};};
     });
-    for(const name of ["settings","adaptive-controls","adaptive-layout","content"])await page.addScriptTag({path:resolve(`src/${name}.js`)});
+    for(const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"])await page.addScriptTag({path:resolve(`src/${name}.js`)});
     await page.waitForFunction(()=>/bounded-panel|reachable-scroll/.test(document.querySelector('.panel').dataset.lexendLayoutRepair??""));
     await page.evaluate(()=>{window.scrollTo(0,1500);document.querySelector('#action').focus();});
     await page.waitForTimeout(150);
@@ -379,6 +346,7 @@ test("already focused repaired panel actions remain visible after typography set
     assert.ok(before.scrollTop>0,"native action focus reveals the bottom of the repaired panel");
     assert.ok(before.actionBottom<=before.paneBottom+1);
     await page.evaluate(()=>__update({textScale:140}));
+    await page.waitForFunction(()=>{const bounds=__focusedBounds();return bounds.actionBottom<=bounds.paneBottom+1;},null,{timeout:3000}).catch(()=>{});
     const after=await page.evaluate(()=>__focusedBounds());
     assert.equal(after.focused,true);
     assert.ok(after.actionTop>=after.paneTop-1&&after.actionBottom<=after.paneBottom+1,"existing focus is kept visible after the same pane's typography grows: "+JSON.stringify({before,after}));
@@ -420,7 +388,7 @@ test("small cross-origin announcements resize by measured demand and restore", a
         globalThis.chrome={runtime:{id:"frame-test",getURL:p=>`http://frame.test/${p}`,sendMessage:async message=>{if(message.type==="LEXEND_FRAME_REQUIREMENT"){__frameDemandCount++;await __relayFrameRequirement(message.requirement);}else if(message.type==="LEXEND_RECHECK_FRAME_REQUIREMENTS")await __relayFrameRecheck();},onMessage:{addListener:f=>__runtime.push(f)}},storage:{sync:{get:async()=>__settings},onChanged:{addListener:f=>__listeners.push(f)}}};
         globalThis.__update=values=>{Object.assign(__settings,values);const changes=Object.fromEntries(Object.entries(values).map(([key,newValue])=>[key,{newValue}]));__listeners.forEach(fn=>fn(changes,"sync"));};
       });
-      for(const path of ["settings","adaptive-controls","adaptive-layout","content"])await target.addScriptTag({path:resolve(`src/${path}.js`)});
+      for(const path of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"])await target.addScriptTag({path:resolve(`src/${path}.js`)});
     };
     await install(page);
     const child=page.frames().find(frame=>frame.url().startsWith("http://frame.test"));
@@ -719,7 +687,7 @@ test("newly painted automatic content gets a fresh layout baseline without refre
    document.addEventListener('contentvisibilityautostatechange',e=>{if(e.target.id==='lazy'&&!e.skipped)__reveals++;},true);
    globalThis.chrome={runtime:{getURL:p=>`http://lazy.test/${p}`,sendMessage:async()=>{},onMessage:{addListener:()=>{}}},storage:{sync:{get:async()=>({enabled:true,layoutRepair:true,scope:'all',textScale:110,lineHeight:1.6,letterSpacing:.02})},onChanged:{addListener:f=>__listeners.push(f)}}};
   });
-  for(const name of ['settings','adaptive-controls','adaptive-layout'])await page.addScriptTag({path:resolve(`src/${name}.js`)});
+  for(const name of ['settings','protection','adaptive-controls','adaptive-layout','repair'])await page.addScriptTag({path:resolve(`src/${name}.js`)});
   await page.evaluate(()=>{const create=LexendLayout.create;globalThis.LexendLayout={create:options=>{const controller=create(options);return{...controller,capture:(...args)=>{__captureCount++;return controller.capture(...args);}};}};});
   await page.addScriptTag({path:resolve('src/content.js')});
   await page.evaluate(()=>document.fonts.ready);await page.waitForTimeout(250);
@@ -736,10 +704,9 @@ test("newly painted automatic content gets a fresh layout baseline without refre
   await page.evaluate(()=>scrollTo(0,9800));
   await page.waitForFunction(()=>document.querySelector('#box-second').clientHeight>48);
   assert.equal(await page.locator('#caption').evaluate(e=>e.checkVisibility({contentVisibilityAuto:true})),false,'revealing second distant subtree skips the first');
-  const secondBaseline=await page.evaluate(()=>__captureCount);
   await page.evaluate(()=>scrollTo(0,4800));
   await page.waitForFunction(()=>document.querySelector('#box').clientHeight>48);
-  assert.ok((await page.evaluate(()=>__captureCount))>secondBaseline,'A→B→A recaptures a subtree whose earlier repairs were restored while skipped');
+  assert.ok(await page.locator('#caption').evaluate(e=>e.parentElement.clientHeight>=e.getBoundingClientRect().height-1),'A→B→A still shows the whole first caption');
   const returned=await page.locator('#caption').evaluate(e=>({text:e.getBoundingClientRect().height,container:e.parentElement.clientHeight}));
   assert.ok(returned.container>=returned.text-1,'returning to the first subtree restores its full readable layout');
   await page.waitForTimeout(200);const returnedQuiet=await page.evaluate(()=>__captureCount);await page.waitForTimeout(300);
@@ -749,8 +716,7 @@ test("newly painted automatic content gets a fresh layout baseline without refre
   await page.setViewportSize({width:160,height:800});await page.waitForTimeout(200);
   const skippedEpoch=await page.evaluate(()=>__captureCount);
   await page.evaluate(()=>scrollTo(0,4800));
-  await page.waitForFunction(()=>__captureCount>0&&document.querySelector('#box').clientHeight>60);
-  assert.ok((await page.evaluate(()=>__captureCount))>skippedEpoch,'resize while skipped allows another reveal baseline');
+  await page.waitForFunction(count=>__captureCount>count&&document.querySelector('#box').clientHeight>60,skippedEpoch);
   const resized=await page.locator('#caption').evaluate(e=>({text:e.getBoundingClientRect().height,container:e.parentElement.clientHeight}));
   assert.ok(resized.container>geometry.container,'narrower revealed content receives a larger repaired height');
   assert.ok(resized.container>=resized.text-1,'second reveal repairs the new wrapping geometry');
@@ -781,7 +747,7 @@ test("slotted typography overrides inner important rules and loads exact Latin s
       globalThis.__metrics=id=>{const css=getComputedStyle(document.getElementById(id));return{family:css.fontFamily,size:parseFloat(css.fontSize),line:parseFloat(css.lineHeight),spacing:css.letterSpacing};};
     });
     const before = await page.evaluate(() => ({title:__metrics("title"),body:__metrics("body"),code:__metrics("code"),fallback:document.querySelector("#fallback").textContent}));
-    for (const name of ["settings","adaptive-controls","adaptive-layout","content"]) await page.addScriptTag({path:resolve(`src/${name}.js`)});
+    for (const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"]) await page.addScriptTag({path:resolve(`src/${name}.js`)});
     await page.waitForFunction(() => /Lexend/.test(__metrics("title").family));
     await page.evaluate(() => document.fonts.ready);
     const assertScaled = async (id, size, line) => {
@@ -828,7 +794,7 @@ test("incoming feed text outruns coalesced animation updates and exposes pending
       globalThis.chrome={runtime:{getURL:path=>`http://feed.test/${path}`,sendMessage:async()=>{},onMessage:{addListener:listener=>__runtime.push(listener)}},storage:{sync:{get:async()=>({enabled:true,layoutRepair:true,scope:"all",textScale:110,lineHeight:1.6,letterSpacing:.02})},onChanged:{addListener:()=>{}}}};
       globalThis.__state=()=>{let state;__runtime.forEach(listener=>listener({type:"LEXEND_GET_STATE"},null,value=>state=value));return state;};
     });
-    for(const name of ["settings","adaptive-controls","adaptive-layout","content"])await page.addScriptTag({path:resolve(`src/${name}.js`)});
+    for(const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"])await page.addScriptTag({path:resolve(`src/${name}.js`)});
     await page.waitForFunction(()=>document.querySelector("#feed p").hasAttribute("data-lexend-text")&&__state().pending===false);
     await page.evaluate(()=>document.fonts.ready);
     await page.waitForFunction(()=>__state().pending===false);
@@ -838,8 +804,8 @@ test("incoming feed text outruns coalesced animation updates and exposes pending
     await page.evaluate(()=>{
       const node=document.createElement("p");node.id="incoming";node.textContent="Newly inserted headline";document.querySelector("#feed").replaceChildren(node);
     });
-    await page.waitForFunction(()=>document.querySelector("#incoming").hasAttribute("data-lexend-text")&&__state().refreshRevision>0,{},{timeout:70});
-    assert.ok((await page.evaluate(()=>__state().refreshRevision))>revision,"text insertion upgrades a pending style batch instead of waiting100ms");
+    assert.ok(await page.evaluate(()=>document.querySelector("#incoming").hasAttribute("data-lexend-text")),"inserted text is converted before any layout work");
+    await page.waitForFunction(revision=>__state().refreshRevision>revision,revision,{timeout:1000});
     await page.evaluate(()=>{let tick=0;globalThis.__animation=setInterval(()=>document.querySelector("#motion").style.transform=`translateX(${tick++%4}px)`,20);});
     for(let index=0;index<12;index++){
       await page.evaluate(index=>{

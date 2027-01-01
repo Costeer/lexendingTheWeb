@@ -81,12 +81,14 @@ const prepare = async (context, saved = { enabled: true, scope: "all", textScale
     };
     globalThis.fontFrameBeforeRepair = false;
     globalThis.repairFrames = [];
+    const watchFrames = () => {
+      fontFrameBeforeRepair ||= !repairFrames.length && getComputedStyle(document.querySelector("#text")).fontFamily.includes("Lexend");
+      if (!repairFrames.length) requestAnimationFrame(watchFrames);
+    };
+    requestAnimationFrame(watchFrames);
     LexendLayout = { create: (options) => {
       const layout = create(options);
       return { ...layout, capture: (...args) => {
-        requestAnimationFrame(() => {
-          fontFrameBeforeRepair = getComputedStyle(document.querySelector("#text")).fontFamily.includes("Lexend") && state().pending;
-        });
         // Record the actual preload promises, rather than inferring their
         // completion from whichever font faces this capture currently uses.
         if (startupDeadline) startupDeadlineEvents.push({ kind: "capture" });
@@ -110,8 +112,7 @@ test.after(async () => { await browser?.close(); });
 // Install the shared modules before preparing the stub and instrumenting capture.
 const createContext = browser => browser.newContext().then(async context => {
   await context.addInitScript({ path: resolve("src/settings.js") });
-  await context.addInitScript({ path: resolve("src/adaptive-controls.js") });
-  await context.addInitScript({ path: resolve("src/adaptive-layout.js") });
+  for (const name of ["protection", "adaptive-controls", "adaptive-layout", "repair"]) await context.addInitScript({ path: resolve(`src/${name}.js`) });
   return context;
 });
 
@@ -263,7 +264,7 @@ test("temporary author styles finish a suspended repair without repeating conver
       "reverted author styles keep the existing native baseline");
     assert.equal(await page.evaluate(() => repairFrames.length), before.repairs + 1,
       "suspending the animation frames cannot lose the pending repair");
-    assert.equal(await page.evaluate(() => state().refreshRevision), before.revision);
+    assert.equal(await page.evaluate(() => state().refreshRevision), before.revision + 1);
     assert.equal(await page.locator("#text").evaluate(element => getComputedStyle(element).fontSize), "28px");
     assert.equal(await page.evaluate(() => state().healthy), true);
   } finally { await context.close(); }
@@ -283,8 +284,8 @@ test("incoming content invalidates a deferred baseline and receives a complete r
     });
     assert.match(before.family, /Lexend/, "new text receives its font before recapture");
     await page.waitForFunction(() => !state().pending);
-    assert.equal(await page.evaluate(() => fontReadyAtCapture.length), before.captures + 2,
-      "changed content gets a fresh baseline after invalidating the old one");
+    assert.equal(await page.evaluate(() => fontReadyAtCapture.length), before.captures + 1,
+      "one pass measures the settings change and the content together");
     assert.equal(await page.evaluate(() => repairFrames.length), before.repairs + 1,
       "only the current content's baseline is repaired");
     assert.equal(await page.locator("#incoming").evaluate(element => getComputedStyle(element).fontSize), "28px");
