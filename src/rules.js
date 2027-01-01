@@ -129,10 +129,10 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
     // Converted rules with what they said before, to take it all back.
     let converted = new Map();
     let lengths = new WeakMap();
+    // Imported stylesheets arrive later, and only the importing one tells.
+    let importing = new WeakSet();
     // Variables that fonts are read from, and the values rules give them.
     const fontVariables = new Map();
-    // Whether some text takes its line height from its font.
-    let normalLines = false;
 
     const set = (style, name, value, priority) => style.setProperty(name, value, priority);
     // The page's own text for pseudo-elements keeps its font. Rules that style
@@ -157,7 +157,6 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
         const on = names.reduceRight((rest, name) => `var(${OFF}${name},${rest})`, `var(${ON},)`);
         declarations = [["font-family", convertedFamily(family, "text", on)], [OWN, family]];
       }
-      if (!normalLines && kindOf(family) !== "code" && style.lineHeight === "normal") normalLines = true;
       converted.set(rule, { family: style.fontFamily, priority });
       for (const [name, value] of declarations) set(style, name, value, priority);
     };
@@ -172,7 +171,7 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
           if (family) { if (!family.includes(`var(${INHERIT}`) && !family.includes(`var(${UA}`) && !style.getPropertyValue(OWN)) convertRule(rule, style, family); }
           // `font: var(--title)` hides its family in a list of other values.
           else if (style.font) { stopped = true; unsupported("font shorthand"); return; }
-        } else if (rule.styleSheet) { convertSheet(rule.styleSheet); continue; }
+        } else if (type === 3) { importing.add(rule.parentStyleSheet); if (rule.styleSheet) convertSheet(rule.styleSheet); continue; }
         if (rule.cssRules?.length) convertRules(rule.cssRules);
       }
     };
@@ -186,7 +185,7 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
         if (!/^https:\/\/fonts\.(?:googleapis\.com|bunny\.net)\//.test(sheet.href ?? "")) unsupported("unreadable stylesheet");
         return false;
       }
-      if (!again && lengths.get(sheet) === rules.length) return false;
+      if (!again && lengths.get(sheet) === rules.length && !importing.has(sheet)) return false;
       const text = again ? "" : textOf(sheet), index = text && indexText(text, fontWords);
       if (index) visitIndexed(index, rules, (rule) => convertRules([rule]), convertRules);
       else convertRules(rules);
@@ -269,11 +268,12 @@ ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-f
       }
       converted = new Map();
       lengths = new WeakMap();
+      importing = new WeakSet();
       fontVariables.clear();
       generated.clear();
-      stopped = normalLines = false;
+      stopped = false;
     };
-    return Object.freeze({ convertSheet, convertInserted, resolveVariables, restore, generated: () => [...generated].join(), variables: () => fontVariables, normalLines: () => normalLines });
+    return Object.freeze({ convertSheet, convertInserted, resolveVariables, restore, generated: () => [...generated].join(), variables: () => fontVariables });
   };
 
   globalThis.LexendRules = Object.freeze({ create, staticCss, declarationsFor, kindOf, iconFont, codeFont, LEXEND, SYMBOLS, NATIVE, OWN, ON, GLYPHS, OFF });

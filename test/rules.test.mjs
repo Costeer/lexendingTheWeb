@@ -199,6 +199,24 @@ test("the embedded font is ready without a request", async () => {
     assert.equal(await page.evaluate(() => document.fonts.check('16px "Lexend for the Web"', "Text")), true);
     assert.deepEqual(requests.filter((url) => url.endsWith(".woff2")), []);
   });
-  const { embeddedFont } = await import("../scripts/embed-font.mjs");
-  assert.equal(await readFile("src/font.js", "utf8"), await embeddedFont(), "src/font.js matches the font file");
+});
+
+test("the embedded font draws exactly what the font file draws", async () => {
+  const { embeddedFontHeader } = await import("../scripts/embed-font.mjs");
+  assert.ok((await readFile("src/font.js", "utf8")).startsWith(await embeddedFontHeader()), "src/font.js was made from the current font file");
+  const page = await browser.newPage();
+  try {
+    await page.addScriptTag({ path: "src/font.js" });
+    const [embedded, file] = await page.evaluate(async (file) => {
+      const text = Array.from({ length: 0x17f - 0x20 }, (_, i) => String.fromCharCode(i + 0x20)).join("");
+      const bytes = (base64) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      return Promise.all([LexendFont, file].map(async (data, index) => {
+        document.fonts.add(await new FontFace(`Face${index}`, bytes(data), { weight: "400 900" }).load());
+        const canvas = Object.assign(document.createElement("canvas"), { width: 4000, height: 200 }), context = canvas.getContext("2d");
+        [400, 550, 900].forEach((weight, row) => { context.font = `${weight} 24px Face${index}`; context.fillText(text, 0, 40 + row * 60); });
+        return canvas.toDataURL();
+      }));
+    }, (await readFile("assets/fonts/lexend-latin-wght-normal.woff2")).toString("base64"));
+    assert.equal(embedded, file);
+  } finally { await page.close(); }
 });

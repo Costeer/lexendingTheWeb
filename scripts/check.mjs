@@ -1,7 +1,7 @@
 import { access, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { embeddedFont } from "./embed-font.mjs";
+import { embeddedFontHeader } from "./embed-font.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const targets = ["chrome", "firefox"];
@@ -61,7 +61,7 @@ for (const target of targets) {
 }
 
 await access(join(root, "assets/fonts/LICENSE-NERD-FONTS"));
-if (await readFile(join(root, "src/font.js"), "utf8") !== await embeddedFont()) {
+if (!(await readFile(join(root, "src/font.js"), "utf8")).startsWith(`${await embeddedFontHeader()}\n`)) {
   throw new Error("src/font.js does not match the font file. Run node scripts/embed-font.mjs.");
 }
 

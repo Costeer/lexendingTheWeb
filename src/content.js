@@ -52,6 +52,8 @@
   let editing = editorDocument();
 
   const getHostname = () => {
+    // Parsing an address costs more than the browser's own answer.
+    if (location.hostname) return location.hostname.toLowerCase();
     for (const candidate of [location.href, location.origin, document.referrer]) {
       try {
         const hostname = new URL(candidate).hostname.toLowerCase();
@@ -680,7 +682,7 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
   };
   const sheetLoaded = (event) => {
     if (!rules || !/^(?:link|style)$/.test(event.target.localName)) return;
-    if (rules.convertSheet(event.target.sheet, true)) sheetsConverted();
+    if (rules.convertSheet(event.target.sheet)) sheetsConverted();
     discardOwnRecords();
   };
   const giveUp = (reason) => {
@@ -738,13 +740,7 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
     for (const element of document.querySelectorAll(hosts)) if (element.shadowRoot && !rootSheets.has(element.shadowRoot)) convertRoot(element.shadowRoot);
     discardOwnRecords();
   };
-  // Lines are only as high as their font where no rule sets their height.
-  // Buttons never inherit one.
-  let inheritsLines = null;
-  const protectCounters = (top) => {
-    if (inheritsLines === null || rules.normalLines()) inheritsLines = !rules.normalLines() && document.body && getComputedStyle(document.body).lineHeight !== "normal";
-    for (const counter of counters(top, inheritsLines ? "button :nth-child(5)" : ":nth-child(5)")) counter.setAttribute(NATIVE, "counter");
-  };
+  const protectCounters = (top) => { for (const counter of counters(top)) counter.setAttribute(NATIVE, "counter"); };
   // While the document loads, stylesheets are converted before a frame can
   // show text in them. Records for every parsed node would cost more than
   // that, so the document is only observed afterwards.
@@ -789,7 +785,6 @@ ${pseudo ? `${pseudo}{--lexend-on:;--lexend-glyphs:}` : ""}`;
     rules.restore();
     rules = null;
     pseudoElements = "";
-    inheritsLines = null;
     for (const root of allRoots()) {
       root.removeEventListener("load", sheetLoaded, true);
       for (const counter of root.querySelectorAll(`[${NATIVE}]`)) counter.removeAttribute(NATIVE);
