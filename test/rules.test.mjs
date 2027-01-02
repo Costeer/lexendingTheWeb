@@ -476,15 +476,44 @@ test("an inline font that arrives as the page removes our stylesheet is converte
   }));
 
 test("components find their own stylesheet and elements first, unless they have layers", () => using(
-  `<!doctype html><style>@layer base{body{font-family:Arial}}</style><div id="plain"></div><div id="layered"></div>`, {}, async (page) => {
+  `<!doctype html><style>@layer base{body{font-family:Arial}}</style><div id="plain"></div><div id="layered"></div><div id="adopting"></div>`, {}, async (page) => {
     const result = await page.evaluate(async () => {
       const root = (id, html) => { const root = document.querySelector(id).attachShadow({ mode: "open" }); root.innerHTML = html; return root; };
       const plain = root("#plain", "<p>Text</p><style>p{font-family:Georgia}</style>");
       const layered = root("#layered", "<style>@layer base{button{font-family:Georgia}}</style><button>Go</button>");
+      // An adopted stylesheet can fill a layer that was named before.
+      const adopting = root("#adopting", "<style>@layer base;</style><button>Go</button>"), sheet = new CSSStyleSheet();
+      sheet.replaceSync("@layer base{button{font-family:Georgia}}");
+      adopting.adoptedStyleSheets = [sheet];
       await new Promise((resolve) => setTimeout(resolve, 100));
-      return [plain.firstElementChild.localName, plain.querySelector("style").id, __family("p", plain), __family("button", layered)].map(String);
+      return [plain.firstElementChild.localName, plain.querySelector("style").id, __family("p", plain), __family("button", layered), __family("button", adopting)];
     });
-    assert.deepEqual(result, ["p", "", ...Array(2).fill('"Lexend for the Web", Georgia, "Lexend Nerd Symbols"')]);
+    assert.deepEqual(result, ["p", "", ...Array(3).fill('"Lexend for the Web", Georgia, "Lexend Nerd Symbols"')]);
+  }));
+
+test("a priority that the page changed meanwhile stays when everything is given back", () => using(
+  `<!doctype html><style>p{font-family:Verdana!important}.b{font-family:monospace}</style><p id="a" style="font-family:monospace">A</p><p class="b">B</p>`, {}, async (page) => {
+    await page.evaluate(() => { for (const { style } of [document.querySelector("#a"), document.styleSheets[0].cssRules[1]]) style.setProperty("font-family", "monospace", "important"); });
+    await page.waitForFunction(() => __family("#a") === "monospace");
+    await page.evaluate(() => __update({ enabled: false }));
+    await page.waitForFunction(() => !document.querySelector("#lexend-the-web-styles"));
+    await own(page, { "#a": "monospace", ".b": "monospace" });
+  }));
+
+test("a component whose library takes over our stylesheet gets another one", () => using(
+  `<!doctype html><style>body{font-family:Arial}h2{font-family:Georgia}</style><div id="host"></div>`, { settings: { scope: "body" } }, async (page) => {
+    const result = await page.evaluate(async () => {
+      const wait = () => new Promise((resolve) => setTimeout(resolve, 100)), root = document.querySelector("#host").attachShadow({ mode: "open" });
+      await wait();
+      // Preact renders into the elements that it finds.
+      const style = root.querySelector("style");
+      style.removeAttribute("id");
+      style.textContent = "h2{font-family:Georgia}";
+      style.insertAdjacentHTML("afterend", '<h2>Title</h2><p style="font-family:Tahoma">Text</p>');
+      await wait();
+      return [style.isConnected, __family("h2", root), __family("p", root)];
+    });
+    assert.deepEqual(result, [true, "Georgia", '"Lexend for the Web", Tahoma, "Lexend Nerd Symbols"']);
   }));
 
 test("a component that attaches itself is read once", () => using(

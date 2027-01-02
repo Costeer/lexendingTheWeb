@@ -382,7 +382,7 @@
     const authored = { value: name.startsWith("--lexend-") ? "" : element.style.getPropertyValue(name), priority: element.style.getPropertyPriority(name), bare: !element.hasAttribute("style") };
     ownStyles.add(element);
     element.style.setProperty(name, value, level);
-    properties.set(name, { ...own && authored.value === own.applied ? own : authored, written: value + level, applied: element.style.getPropertyValue(name) });
+    properties.set(name, { ...own && authored.value === own.applied ? own : authored, written: value + level, level, applied: element.style.getPropertyValue(name) });
   };
   const giveBack = (element, name, { value, priority, bare }) => {
     if (value) element.style.setProperty(name, value, priority);
@@ -411,7 +411,9 @@
     ownStyles.add(element);
     for (const [name, property] of properties) {
       if (metricTransitions.has(name) === (attribute === FAMILY)) continue;
-      if (element.style.getPropertyValue(name) === property.applied) giveBack(element, name, property);
+      // The page may have changed the priority alone.
+      const priority = element.style.getPropertyPriority(name);
+      if (element.style.getPropertyValue(name) === property.applied) giveBack(element, name, priority === property.level ? property : { ...property, priority });
       properties.delete(name);
     }
     if (!properties.size) inlineOverrides.delete(element);
@@ -621,10 +623,12 @@
     style.remove();
   };
   const layeredRoots = new WeakSet();
-  const layered = (root) => {
-    if (layeredRoots.has(root)) return;
+  // Layers of an adopted stylesheet only come before ours where another one
+  // of the root can have named them.
+  const noteLayers = (root, sheet) => {
+    if (!rules.layered(sheet) || layeredRoots.has(root) || root.styleSheets.length < 2) return;
     layeredRoots.add(root);
-    if (rootSheets.get(root)?.[FAMILY]) installBoundaries(root);
+    installBoundaries(root);
   };
   const installBoundaries = (root) => {
     const id = STYLE_IDS[FAMILY], previous = rootSheets.get(root)?.[FAMILY], left = root.querySelector(`#${id}`);
@@ -647,7 +651,8 @@
     // Its layer has to come before any of the page's own. Otherwise it goes
     // behind them: scripts take the first stylesheet for one of the page's.
     const first = root === document ? document.head : [...root.children].find((element) => element.localName === "style" && element.id !== id);
-    if (layeredRoots.has(root)) (root.documentElement ?? root).prepend(style);
+    // Where the parser is still at work, the end is in the middle.
+    if (layeredRoots.has(root) || !first && root.host && document.readyState === "loading" && !root.host.nextSibling) (root.documentElement ?? root).prepend(style);
     else if (first) first.after(style);
     else (root.documentElement ?? root).append(style);
     if (previous) removeSheet(previous);
@@ -664,8 +669,13 @@
   // Converts what is new in the stylesheets of these roots.
   const convertSheets = (roots = allRoots()) => {
     let found = false;
-    for (const root of roots) for (const sheet of sheetsOf(root)) found = rules.convertSheet(sheet) || found;
+    for (const root of roots) for (const sheet of sheetsOf(root)) { found = rules.convertSheet(sheet) || found; noteLayers(root, sheet); }
     if (found) sheetsConverted();
+  };
+  const convertSheet = (root, sheet, again) => {
+    if (!rules.convertSheet(sheet, again)) return;
+    noteLayers(root, sheet);
+    sheetsConverted();
   };
   const allSheets = () => [...allRoots()].flatMap((root) => [...sheetsOf(root)]);
   const sheetsConverted = () => {
@@ -767,7 +777,7 @@
       if (components) for (const element of top.querySelectorAll("*")) if (element.shadowRoot) hosts.push(element);
       protectCounters(counters(top));
     }
-    for (const style of styles) if (rules.convertSheet(style.sheet)) sheetsConverted();
+    for (const style of styles) convertSheet(style.getRootNode(), style.sheet);
     if (fonts.length) convertInline(fonts);
     for (const host of hosts) convertRoot(host.shadowRoot);
   };
@@ -789,7 +799,7 @@
     if (!rules || !/^(?:link|style)$/.test(event.target.localName)) return;
     // Imported stylesheets arrive last, and only this tells.
     const sheet = event.target.sheet;
-    if (rules.convertSheet(sheet, Boolean(sheet) && rules.imports(sheet))) sheetsConverted();
+    convertSheet(event.target.getRootNode(), sheet, Boolean(sheet) && rules.imports(sheet));
     settleRecords();
   };
   const giveUp = (reason) => {
@@ -812,7 +822,7 @@
       installFonts();
       converted = true;
       const fresh = rules === null;
-      rules ??= globalThis.LexendRules.create({ initial: defaults.text, unsupported: giveUp, layered });
+      rules ??= globalThis.LexendRules.create({ initial: defaults.text, unsupported: giveUp });
       if (fresh || !rootSheets.get(document)?.[FAMILY]?.style.sheet) installBoundaries(document);
       else for (const root of allRoots()) installBoundaries(root);
       convertSheets();
@@ -933,10 +943,13 @@
         if (type !== "childList") continue;
         removed ||= removedNodes.length > 0;
         // An editor has its components to itself.
-        if (!rootSheets.has(target.getRootNode())) continue;
+        const root = target.getRootNode(), ours = rootSheets.get(root)?.[FAMILY];
+        if (!rootSheets.has(root)) continue;
+        // Preact renders into the elements that it finds, ours included.
+        if (ours && ours.style.id !== STYLE_IDS[FAMILY]) { ours.style = document.createElement("style"); installBoundaries(root); }
         // A component that renders again takes our stylesheet out with the rest.
         for (const node of removedNodes) if (node.id === STYLE_IDS[FAMILY] && rootSheets.has(target) && target.isConnected && !rootSheets.get(target)[FAMILY]?.style.isConnected) installBoundaries(target);
-        if (target.localName === "style") { if (rules.convertSheet(target.sheet, true)) sheetsConverted(); continue; }
+        if (target.localName === "style") { convertSheet(root, target.sheet, true); continue; }
         for (const node of addedNodes) if (node.nodeType === 1 && node.isConnected) convertPart(node);
         if (addedNodes.length && target.childElementCount >= 5) protectCounters(counters(target, true));
       }
@@ -1776,8 +1789,9 @@
       if (owner?.sheet) globalThis.LexendRules.noteScripted(owner.sheet);
       if (!rules || event.detail === "component") return;
       guarded(() => {
-        if (owner?.sheet) { if (rootSheets.has(owner.getRootNode()) && rules.convertInserted(owner.sheet, event.detail)) sheetsConverted(); }
-        else for (const root of allRoots()) for (const sheet of root.adoptedStyleSheets ?? []) if (rules.convertSheet(sheet, true)) sheetsConverted();
+        if (!owner?.sheet) { for (const root of allRoots()) for (const sheet of root.adoptedStyleSheets ?? []) convertSheet(root, sheet, true); return; }
+        const root = owner.getRootNode();
+        if (rootSheets.has(root) && rules.convertInserted(owner.sheet, event.detail)) { noteLayers(root, owner.sheet); sheetsConverted(); }
       });
     };
     const loaded = (event) => {

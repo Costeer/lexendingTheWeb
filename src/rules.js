@@ -232,7 +232,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
     return "";
   };
   // `unsupported` is told once when some rule cannot be expressed this way.
-  const create = ({ initial, unsupported, layered }) => {
+  const create = ({ initial, unsupported }) => {
     // Converted rules with what they said before, to take it all back. Pages
     // that keep replacing stylesheets must be able to forget the old ones.
     let converted = new WeakMap(), lengths = new WeakMap(), constructed = [];
@@ -253,15 +253,12 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       if (family.includes("var(")) weigh(family);
       return declarationsFor(family, initial);
     };
-    // Layers of adopted stylesheets come after ours anyway.
+    // Stylesheets with fonts in layers.
     const layers = new WeakSet();
     const noteLayer = (rule) => {
-      let sheet = rule.parentStyleSheet;
-      if (layers.has(sheet)) return;
+      if (layers.has(rule.parentStyleSheet)) return;
       for (let current = rule; current; current = current.parentRule) if (current instanceof CSSLayerBlockRule || current.layerName != null) {
-        layers.add(sheet);
-        while (sheet.parentStyleSheet) sheet = sheet.parentStyleSheet;
-        if (sheet.ownerNode) layered(sheet.ownerNode.getRootNode());
+        for (let sheet = rule.parentStyleSheet; sheet; sheet = sheet.parentStyleSheet) layers.add(sheet);
         return;
       }
     };
@@ -281,7 +278,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       noteLayer(rule);
       if (both) declarations[0][1] = declarations[0][1].replace(/var\(--lexend-(?:on|glyphs|icon--[^,]+),\)/g, `var(${GENERATED},$&)`);
       for (const [name, value] of declarations) style.setProperty(name, value, priority);
-      converted.set(rule, { family, priority, applied: style.fontFamily });
+      converted.set(rule, { family, applied: style.fontFamily });
     };
     const convertRules = (rules) => everyRule(rules, (rule) => {
       const style = rule.style;
@@ -431,12 +428,12 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
           if (!converted.delete(rule)) return;
           style.removeProperty(OWN);
           style.removeProperty(SAID);
-          // The page may have set another font since.
-          if (style.fontFamily === before.applied) style.setProperty("font-family", before.family, before.priority);
+          // The page may have set another font or priority since.
+          if (style.fontFamily === before.applied) style.setProperty("font-family", before.family, priorityOf(style));
         });
       } catch { /* Unreadable, so never converted. */ }
     };
-    return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, declare, names, edit: () => { edited = true; }, imports: (sheet) => importing.has(sheet), constructed: () => constructed.map((sheet) => sheet.deref()).filter(Boolean), unsettled: () => grew || unweighed, revision: () => [names.size, mixed, iconic, important].join(),
+    return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, declare, names, edit: () => { edited = true; }, imports: (sheet) => importing.has(sheet), layered: (sheet) => layers.has(sheet), constructed: () => constructed.map((sheet) => sheet.deref()).filter(Boolean), unsettled: () => grew || unweighed, revision: () => [names.size, mixed, iconic, important].join(),
       important: () => important, extra: () => ({ pseudo: [...generated].join(), reverts, edited }) });
   };
 
