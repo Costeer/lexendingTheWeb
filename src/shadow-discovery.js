@@ -25,13 +25,17 @@
   };
   const getter = (prototype, name) => Object.getOwnPropertyDescriptor(prototype, name)?.get;
   const ownerOf = getter(StyleSheet.prototype, "ownerNode"), sheetOf = getter(CSSRule.prototype, "parentStyleSheet");
-  // A sheet without an element can be used by any number of trees.
-  let adoptedChanged = false;
-  const adopted = () => {
-    if (adoptedChanged) return;
-    adoptedChanged = true;
-    enqueue(() => { adoptedChanged = false; announce(document, "adopted"); });
+  // A sheet without an element can be used by any number of trees. Where only
+  // one tree got others, only that one has to be looked at.
+  const { has: hasSheet, add: addSheet, delete: deleteSheet } = WeakSet.prototype, used = new WeakSet();
+  let changedIn = null, edited = false;
+  const adopted = (root) => {
+    if (changedIn) { if (changedIn !== root) changedIn = document; return; }
+    changedIn = root;
+    enqueue(() => { const target = changedIn, detail = edited ? "edited" : "adopted"; changedIn = null; edited = false; announce(target, detail); });
   };
+  const adopts = (root, sheets) => { for (let i = 0; i < sheets.length; i++) apply(addSheet, used, [sheets[i]]); adopted(root); };
+  const changed = (sheet) => { if (apply(hasSheet, used, [sheet])) { edited = true; adopted(document); } };
   // What a script does with something it was given shows when it is done.
   let waiting = [];
   const later = (look) => {
@@ -51,39 +55,39 @@
   const inserted = (sheet, index) => {
     const owner = sheet && apply(ownerOf, sheet, []);
     if (owner) announce(owner, index);
-    else adopted();
+    else if (sheet) changed(sheet);
   };
   patch(CSSStyleSheet.prototype, "insertRule", (sheet, [text], index) => { if (apply(test, fonts, [text])) inserted(sheet, index); });
   patch(CSSStyleSheet.prototype, "addRule", (sheet, [selector, text, index]) => { if (apply(test, fonts, [`${selector}{${text}}`])) inserted(sheet, index ?? sheet.cssRules.length - 1); });
   for (const prototype of [CSSGroupingRule.prototype, CSSStyleRule.prototype]) {
     patch(prototype, "insertRule", (rule, [text]) => { if (apply(test, fonts, [text])) inserted(apply(sheetOf, rule, []), null); });
   }
-  patch(CSSStyleSheet.prototype, "replaceSync", adopted);
-  patch(CSSStyleSheet.prototype, "replace", (sheet, values, done) => { done.then(adopted, () => {}); });
+  patch(CSSStyleSheet.prototype, "replaceSync", changed);
+  patch(CSSStyleSheet.prototype, "replace", (sheet, values, done) => { done.then(changed, () => {}); });
   for (const prototype of [Document.prototype, ShadowRoot.prototype]) {
     const descriptor = Object.getOwnPropertyDescriptor(prototype, "adoptedStyleSheets");
     if (typeof descriptor?.set !== "function") continue;
     Object.defineProperty(prototype, "adoptedStyleSheets", { ...descriptor, get() {
       const sheets = apply(descriptor.get, this, []), length = sheets.length;
       // Most libraries push to the list, which passes no setter.
-      later(() => { if (sheets.length !== length) adopted(); });
+      later(() => { if (sheets.length !== length) adopts(this, sheets); });
       return sheets;
     }, set(value) {
       apply(descriptor.set, this, [value]);
-      adopted();
+      adopts(this, apply(descriptor.get, this, []));
     } });
   }
   // Nor does a new font in a rule that exists. It can only come through here.
-  const edited = new WeakSet(), { has: hasSheet, add: addSheet, delete: deleteSheet } = WeakSet.prototype;
+  const styled = new WeakSet();
   const styleOf = Object.getOwnPropertyDescriptor(CSSStyleRule.prototype, "style"), readValue = CSSStyleDeclaration.prototype.getPropertyValue;
   if (styleOf?.get) Object.defineProperty(CSSStyleRule.prototype, "style", { ...styleOf, get() {
     const rule = this, style = apply(styleOf.get, rule, []), font = () => apply(readValue, style, ["font-family"]), before = font();
     later(() => {
       const sheet = apply(sheetOf, rule, []);
       // One answer is enough for everything that was changed in a stylesheet.
-      if (font() !== before && sheet && !apply(hasSheet, edited, [sheet])) {
-        apply(addSheet, edited, [sheet]);
-        enqueue(() => { apply(deleteSheet, edited, [sheet]); inserted(sheet, null); });
+      if (font() !== before && sheet && !apply(hasSheet, styled, [sheet])) {
+        apply(addSheet, styled, [sheet]);
+        enqueue(() => { apply(deleteSheet, styled, [sheet]); inserted(sheet, null); });
       }
     });
     return style;

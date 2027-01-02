@@ -149,7 +149,7 @@
     let entry = sheets[attribute];
     if (!entry?.style.sheet) {
       // The page removed our stylesheet; existing marks still need its rules.
-      if (rules && attribute === FAMILY) installBoundaries(root);
+      if (rules && attribute === FAMILY) installBoundaries(root, null);
       else {
         sheets[attribute] = createSheet(root, attribute);
         entry?.style.remove();
@@ -623,14 +623,20 @@
     style.remove();
   };
   const layeredRoots = new WeakSet();
-  // Layers of an adopted stylesheet only come before ours where another one
-  // of the root can have named them.
-  const noteLayers = (root, sheet) => {
-    if (!rules.layered(sheet) || layeredRoots.has(root) || root.styleSheets.length < 2) return;
-    layeredRoots.add(root);
+  const noteSheet = (root, sheet) => {
+    if (rules.layered(sheet) && !layeredRoots.has(root)) layeredRoots.add(root);
+    else if (!rules.generates() || rootSheets.get(root)[FAMILY]) return;
     installBoundaries(root);
   };
-  const installBoundaries = (root) => {
+  const boundaries = () => ({ headings: effective.scope === "all" ? "" : headingSelector, selectors: { code: codeSelector, ignored: ignoredSelector, editors: editorSelector } });
+  // Most components have nothing in them that needs our stylesheet, and some
+  // take whatever they find in their root for their own. `part` is what is new.
+  const needsBoundaries = (root, part) => {
+    const selector = globalThis.LexendRules.staticSelector(boundaries());
+    return part.matches?.(selector) || part.querySelector(selector) || rules.generates() && sheetsOf(root).length;
+  };
+  const needBoundaries = (part, root = part.getRootNode()) => { if (root !== document && rootSheets.has(root) && !rootSheets.get(root)[FAMILY]) installBoundaries(root, part); };
+  const installBoundaries = (root, part = root) => {
     const id = STYLE_IDS[FAMILY], previous = rootSheets.get(root)?.[FAMILY], left = root.querySelector(`#${id}`);
     registerRoot(root);
     // A component that is put away has no stylesheets. Coming back is news.
@@ -644,10 +650,10 @@
       left.remove();
       for (const element of root.querySelectorAll(`[${FAMILY}]`)) element.removeAttribute(FAMILY);
     }
+    if (root !== document && !previous && part && !needsBoundaries(root, part)) return;
     const style = document.createElement("style");
     style.id = id;
-    style.textContent = globalThis.LexendRules.staticCss({ headings: effective.scope === "all" ? "" : headingSelector, ...defaults, extra: rules.extra(),
-      selectors: { code: codeSelector, ignored: ignoredSelector, editors: editorSelector } });
+    style.textContent = globalThis.LexendRules.staticCss({ ...boundaries(), ...defaults, extra: rules.extra() });
     // Its layer has to come before any of the page's own. Otherwise it goes
     // behind them: scripts take the first stylesheet for one of the page's.
     const first = root === document ? document.head : [...root.children].find((element) => element.localName === "style" && element.id !== id);
@@ -667,17 +673,23 @@
     return adopted?.length ? [...root.styleSheets, ...adopted] : root.styleSheets;
   };
   // Converts what is new in the stylesheets of these roots.
-  const convertSheets = (roots = allRoots()) => {
+  const convertSheets = (roots = allRoots(), edited = false) => {
+    const read = new Set();
     let found = false;
-    for (const root of roots) for (const sheet of sheetsOf(root)) { found = rules.convertSheet(sheet) || found; noteLayers(root, sheet); }
+    for (const root of roots) for (const sheet of sheetsOf(root)) {
+      // Any number of components can share an adopted stylesheet.
+      if (!read.has(sheet)) found = rules.convertSheet(sheet, edited && !sheet.ownerNode) || found;
+      read.add(sheet);
+      noteSheet(root, sheet);
+    }
     if (found) sheetsConverted();
   };
   const convertSheet = (root, sheet, again) => {
     if (!rules.convertSheet(sheet, again)) return;
-    noteLayers(root, sheet);
+    noteSheet(root, sheet);
     sheetsConverted();
   };
-  const allSheets = () => [...allRoots()].flatMap((root) => [...sheetsOf(root)]);
+  const allSheets = () => [...new Set([...allRoots()].flatMap((root) => [...sheetsOf(root)]))];
   const sheetsConverted = () => {
     rules.resolveVariables(allSheets);
     // What a stylesheet says can decide what an inline font means.
@@ -729,7 +741,7 @@
     if (!font && !namesFont(text) && !element.hasAttribute(FAMILY)) return null;
     const style = element.style, before = inlineOverrides.get(element)?.get("font-family");
     // The page set another font since we changed the one it had.
-    if (before && style.fontFamily !== before.applied) unmark(element, FAMILY);
+    if (before && (style.fontFamily !== before.applied || style.getPropertyPriority("font-family") !== before.level)) unmark(element, FAMILY);
     const own = inlineOverrides.get(element)?.get("font-family");
     if (!inlineOverrides.has(element) && text.includes("--lexend-")) {
       // A copy of an element whose inline style we had to change.
@@ -872,7 +884,7 @@
     for (const element of document.querySelectorAll(hosts)) if (element.shadowRoot && !rootSheets.has(element.shadowRoot)) convertRoot(element.shadowRoot);
     settleRecords();
   };
-  const protectCounters = (found) => { if (found.size) watchEditors(); for (const counter of found) if (!editorOwned(counter)) counter.setAttribute(NATIVE, "counter"); };
+  const protectCounters = (found) => { if (found.size) watchEditors(); for (const counter of found) if (!editorOwned(counter)) { counter.setAttribute(NATIVE, "counter"); needBoundaries(counter); } };
   // While the document loads, stylesheets are converted before a frame can
   // show text in them. Records for every parsed node would cost more than
   // that, so the document is only observed afterwards.
@@ -935,22 +947,22 @@
             // Some libraries drop attributes they do not know, and some pages
             // every time. That argument goes on once per frame at most.
             if (!target.hasAttribute(FAMILY)) { reconvert.add(target); scheduleFrame(); }
-          } else if (attributeName === "class" ? !editorClasses.test(`${target.getAttribute("class")} ${oldValue}`) : !boundaryAttributes.includes(attributeName)) continue;
-          else if (!editorOwned(target)) convertPart(target);
-          else { surrender(target); styled.delete(target); convertInline([target, ...inlineFonts(target)]); }
+          } else if (attributeName === "class" ? editorClasses.test(`${target.getAttribute("class")} ${oldValue}`) : boundaryAttributes.includes(attributeName)) {
+            needBoundaries(target);
+            if (!editorOwned(target)) convertPart(target);
+            else { surrender(target); styled.delete(target); convertInline([target, ...inlineFonts(target)]); }
+          }
           continue;
         }
         if (type !== "childList") continue;
         removed ||= removedNodes.length > 0;
         // An editor has its components to itself.
-        const root = target.getRootNode(), ours = rootSheets.get(root)?.[FAMILY];
+        const root = target.getRootNode();
         if (!rootSheets.has(root)) continue;
-        // Preact renders into the elements that it finds, ours included.
-        if (ours && ours.style.id !== STYLE_IDS[FAMILY]) { ours.style = document.createElement("style"); installBoundaries(root); }
         // A component that renders again takes our stylesheet out with the rest.
         for (const node of removedNodes) if (node.id === STYLE_IDS[FAMILY] && rootSheets.has(target) && target.isConnected && !rootSheets.get(target)[FAMILY]?.style.isConnected) installBoundaries(target);
         if (target.localName === "style") { convertSheet(root, target.sheet, true); continue; }
-        for (const node of addedNodes) if (node.nodeType === 1 && node.isConnected) convertPart(node);
+        for (const node of addedNodes) if (node.nodeType === 1 && node.isConnected) { needBoundaries(node, root); convertPart(node); }
         if (addedNodes.length && target.childElementCount >= 5) protectCounters(counters(target, true));
       }
       // The page removed our stylesheets, or everything.
@@ -1789,9 +1801,9 @@
       if (owner?.sheet) globalThis.LexendRules.noteScripted(owner.sheet);
       if (!rules || event.detail === "component") return;
       guarded(() => {
-        if (!owner?.sheet) { for (const root of allRoots()) for (const sheet of root.adoptedStyleSheets ?? []) convertSheet(root, sheet, true); return; }
+        if (!owner?.sheet) { convertSheets(owner instanceof ShadowRoot && rootSheets.has(owner) ? [owner] : allRoots(), event.detail === "edited"); return; }
         const root = owner.getRootNode();
-        if (rootSheets.has(root) && rules.convertInserted(owner.sheet, event.detail)) { noteLayers(root, owner.sheet); sheetsConverted(); }
+        if (rootSheets.has(root) && rules.convertInserted(owner.sheet, event.detail)) { noteSheet(root, owner.sheet); sheetsConverted(); }
       });
     };
     const loaded = (event) => {

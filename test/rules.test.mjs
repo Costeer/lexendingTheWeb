@@ -492,28 +492,54 @@ test("components find their own stylesheet and elements first, unless they have 
   }));
 
 test("a priority that the page changed meanwhile stays when everything is given back", () => using(
-  `<!doctype html><style>p{font-family:Verdana!important}.b{font-family:monospace}</style><p id="a" style="font-family:monospace">A</p><p class="b">B</p>`, {}, async (page) => {
+  `<!doctype html><style>p{font-family:Verdana!important}.b{font-family:monospace}</style><p id="a" style="font-family:monospace">A<span data-lexend-ignore>C</span></p><p class="b">B</p>`, {}, async (page) => {
     await page.evaluate(() => { for (const { style } of [document.querySelector("#a"), document.styleSheets[0].cssRules[1]]) style.setProperty("font-family", "monospace", "important"); });
     await page.waitForFunction(() => __family("#a") === "monospace");
+    await own(page, { span: "monospace" });
     await page.evaluate(() => __update({ enabled: false }));
     await page.waitForFunction(() => !document.querySelector("#lexend-the-web-styles"));
     await own(page, { "#a": "monospace", ".b": "monospace" });
   }));
 
-test("a component whose library takes over our stylesheet gets another one", () => using(
+test("a component gets our stylesheet when something in it needs one", () => using(
   `<!doctype html><style>body{font-family:Arial}h2{font-family:Georgia}</style><div id="host"></div>`, { settings: { scope: "body" } }, async (page) => {
     const result = await page.evaluate(async () => {
       const wait = () => new Promise((resolve) => setTimeout(resolve, 100)), root = document.querySelector("#host").attachShadow({ mode: "open" });
+      root.innerHTML = "<span>now</span>";
       await wait();
-      // Preact renders into the elements that it finds.
-      const style = root.querySelector("style");
-      style.removeAttribute("id");
-      style.textContent = "h2{font-family:Georgia}";
-      style.insertAdjacentHTML("afterend", '<h2>Title</h2><p style="font-family:Tahoma">Text</p>');
+      // Some components keep a single element there, or read all of its text.
+      const before = [root.childNodes.length, __family("span", root)];
+      root.innerHTML = '<h2>Title</h2><i>Text</i>';
       await wait();
-      return [style.isConnected, __family("h2", root), __family("p", root)];
+      root.querySelector("i").setAttribute("contenteditable", "");
+      await wait();
+      return [...before, __family("h2", root), __family("i", root)];
     });
-    assert.deepEqual(result, [true, "Georgia", '"Lexend for the Web", Tahoma, "Lexend Nerd Symbols"']);
+    assert.deepEqual(result, [1, '"Lexend for the Web", Arial, "Lexend Nerd Symbols"', "Arial", "Arial"]);
+  }));
+
+test("one more component does not look at all others again", () => using(
+  `<!doctype html><style>body{font-family:Arial}</style><main></main>`, {}, async (page) => {
+    const [read, family] = await page.evaluate(async () => {
+      const wait = () => new Promise((resolve) => setTimeout(resolve, 100)), sheet = new CSSStyleSheet();
+      sheet.replaceSync("p{font-family:Georgia}");
+      const add = () => {
+        const host = document.querySelector("main").appendChild(document.createElement("div")), root = host.attachShadow({ mode: "open" });
+        root.adoptedStyleSheets = [sheet];
+        root.innerHTML = "<p>Text</p>";
+        return root;
+      };
+      for (let i = 0; i < 200; i++) add();
+      await wait();
+      const { get } = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, "cssRules");
+      let read = 0;
+      Object.defineProperty(CSSStyleSheet.prototype, "cssRules", { configurable: true, get() { read++; return get.call(this); } });
+      const root = add();
+      await wait();
+      return [read, __family("p", root)];
+    });
+    assert.ok(read < 20, `stylesheets were read ${read} times`);
+    assert.match(family, /^"Lexend for the Web", Georgia/);
   }));
 
 test("a component that attaches itself is read once", () => using(

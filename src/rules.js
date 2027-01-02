@@ -110,6 +110,8 @@
   // A layer that comes before all others, so every rule of the page wins. The
   // boundaries read `--lexend-own`, which only the page's rules set on them.
   const controls = "button,input,select";
+  // Everything that stylesheet has rules for, apart from generated text.
+  const staticSelector = ({ headings, selectors: { code, ignored, editors } }) => `${headings ? `${headings},` : ""}${controls},${code},math,textarea,${ignored},${editors},[${NATIVE}],svg`;
   const staticCss = ({ headings, text, control, extra, selectors: { code, ignored, editors } }) => {
     const off = `${ON}:;${GLYPHS}:;${PLAIN}:`, lexend = (family) => `var(${ON},) ${family} var(${GLYPHS},)`;
     return `@layer lexend{html{${ON}:${LEXEND},;${GLYPHS}:,${SYMBOLS};font-family:${lexend(text)}}body{${PLAIN}:0}
@@ -278,6 +280,8 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       noteLayer(rule);
       if (both) declarations[0][1] = declarations[0][1].replace(/var\(--lexend-(?:on|glyphs|icon--[^,]+),\)/g, `var(${GENERATED},$&)`);
       for (const [name, value] of declarations) style.setProperty(name, value, priority);
+      // Firefox ignores this for what stands directly in a nested at-rule.
+      if (style.fontFamily === family && declarations[0][1] !== family) stop("nested declarations");
       converted.set(rule, { family, applied: style.fontFamily });
     };
     const convertRules = (rules) => everyRule(rules, (rule) => {
@@ -433,7 +437,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
         });
       } catch { /* Unreadable, so never converted. */ }
     };
-    return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, declare, names, edit: () => { edited = true; }, imports: (sheet) => importing.has(sheet), layered: (sheet) => layers.has(sheet), constructed: () => constructed.map((sheet) => sheet.deref()).filter(Boolean), unsettled: () => grew || unweighed, revision: () => [names.size, mixed, iconic, important].join(),
+    return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, declare, names, edit: () => { edited = true; }, imports: (sheet) => importing.has(sheet), layered: (sheet) => layers.has(sheet), generates: () => generated.size > 0, constructed: () => constructed.map((sheet) => sheet.deref()).filter(Boolean), unsettled: () => grew || unweighed, revision: () => [names.size, mixed, iconic, important].join(),
       important: () => important, extra: () => ({ pseudo: [...generated].join(), reverts, edited }) });
   };
 
@@ -463,5 +467,5 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
     get focusWithin() { return mentions(sheets, ":focus-within"); }
   });
 
-  globalThis.LexendRules = Object.freeze({ create, survey, noteScripted, authored, priorityOf, hidesFont, staticCss, iconFont, codeFont, convertedFont, ownVariable, LEXEND, SYMBOLS, NATIVE });
+  globalThis.LexendRules = Object.freeze({ create, survey, noteScripted, authored, priorityOf, hidesFont, staticCss, staticSelector, iconFont, codeFont, convertedFont, ownVariable, LEXEND, SYMBOLS, NATIVE });
 })();

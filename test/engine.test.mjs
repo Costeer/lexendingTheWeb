@@ -162,7 +162,7 @@ test("a streaming document is converted while it loads", async () => {
   const server = createServer(async (request, response) => {
     if (request.url !== "/") { response.writeHead(200, { "content-type": "font/woff2" }); response.end(await readFile(`.${request.url}`)); return; }
     response.writeHead(200, { "content-type": "text/html" });
-    response.write(`<!doctype html><style>body{font:16px Arial}p.own{font-family:Georgia}</style><p id="early">Early</p><p class="own" id="own">Own</p><p id="inline" style="font-family:Menlo,monospace">Inline</p><x-part><template shadowrootmode="open"><i>a</i>${" ".repeat(2000)}`);
+    response.write(`<!doctype html><style>body{font:16px Arial}p.own{font-family:Georgia}</style><p id="early">Early</p><p class="own" id="own">Own</p><p id="inline" style="font-family:Menlo,monospace">Inline</p><x-part><template shadowrootmode="open"><button>a</button>${" ".repeat(2000)}`);
     finish = () => response.end('<b>b</b></template></x-part><p class="own" id="late">Late</p>');
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -183,7 +183,7 @@ test("a streaming document is converted while it loads", async () => {
     assert.equal(await page.evaluate(() => document.styleSheets[0].cssRules[0].selectorText), "body");
     finish();
     await page.waitForFunction(() => document.querySelector("#late") && /^"Lexend.*Georgia/.test(getComputedStyle(document.querySelector("#late")).fontFamily));
-    assert.deepEqual(await page.evaluate(() => [...document.querySelector("x-part").shadowRoot.children].map((element) => element.localName)), ["style", "i", "b"]);
+    assert.deepEqual(await page.evaluate(() => [...document.querySelector("x-part").shadowRoot.children].map((element) => element.localName)), ["style", "button", "b"]);
     // Some frameworks build the whole document anew while it still loads.
     await page.reload({ waitUntil: "commit" });
     await page.waitForFunction(() => document.querySelector("#inline[data-lexend]"), null, { timeout: 15000 });
