@@ -528,7 +528,7 @@
       document.addEventListener(type, handler, { capture: true, passive: true });
       rootListeners.push([type, handler]);
     };
-    const attached = new WeakSet();
+    const attached = new WeakSet([document.documentElement ?? document]);
     const attach = (roots) => {
       for (const root of roots) if (!attached.has(root)) {
         attached.add(root);

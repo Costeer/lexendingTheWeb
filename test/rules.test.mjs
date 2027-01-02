@@ -494,8 +494,7 @@ test("components find their own stylesheet and elements first, unless they have 
 test("a priority that the page changed meanwhile stays when everything is given back", () => using(
   `<!doctype html><style>p{font-family:Verdana!important}.b{font-family:monospace}</style><p id="a" style="font-family:monospace">A<span data-lexend-ignore>C</span></p><p class="b">B</p>`, {}, async (page) => {
     await page.evaluate(() => { for (const { style } of [document.querySelector("#a"), document.styleSheets[0].cssRules[1]]) style.setProperty("font-family", "monospace", "important"); });
-    await page.waitForFunction(() => __family("#a") === "monospace");
-    await own(page, { span: "monospace" });
+    await page.waitForFunction(() => __family("#a") === "monospace" && __family("span") === "monospace");
     await page.evaluate(() => __update({ enabled: false }));
     await page.waitForFunction(() => !document.querySelector("#lexend-the-web-styles"));
     await own(page, { "#a": "monospace", ".b": "monospace" });
@@ -568,6 +567,42 @@ test("several new components and a changed stylesheet do not make it look at all
     });
     for (const read of reads) assert.ok(read < 40, `stylesheets were read ${reads} times`);
     for (const family of families) assert.match(family, /^"Lexend for the Web", Tahoma/);
+  }));
+
+test("a stylesheet that a component in an editor shares is read where it changed, and only that one", () => using(
+  `<!doctype html><style>body{font-family:Arial}</style><div id="a"></div><div contenteditable><div id="b"></div></div><div id="c"></div>`, {}, async (page) => {
+    const [read, ...families] = await page.evaluate(async () => {
+      const wait = () => new Promise((resolve) => setTimeout(resolve, 100)), sheet = new CSSStyleSheet(), large = new CSSStyleSheet();
+      const add = (id, parent = document, mode = "open") => { const root = parent.querySelector(id).attachShadow({ mode }); root.innerHTML = '<p>Text</p><div id="d"></div>'; return root; };
+      sheet.replaceSync("p{font-family:Georgia}");
+      large.replaceSync(Array.from({ length: 50 }, (_, i) => `.r${i}{font-family:Georgia}`).join(""));
+      const roots = [add("#a"), add("#b"), add("#d", add("#c", document, "closed"))], [shown, editor] = roots, seen = [];
+      // The last one to take a stylesheet is where it is looked for first.
+      for (const root of roots) root.adoptedStyleSheets = [large, sheet];
+      await wait();
+      let read = 0;
+      const { get } = Object.getOwnPropertyDescriptor(CSSStyleRule.prototype, "style");
+      const rule = large.cssRules[7];
+      Object.defineProperty(rule, "style", { configurable: true, get() { read++; return get.call(this); } });
+      sheet.replaceSync("p{font-family:Tahoma}");
+      await wait();
+      seen.push(__family("p", shown));
+      shown.adoptedStyleSheets = [large, sheet];
+      editor.adoptedStyleSheets = [];
+      await wait();
+      editor.adoptedStyleSheets = [sheet];
+      await wait();
+      sheet.replaceSync("p{font-family:Verdana}");
+      await wait();
+      seen.push(__family("p", shown), __family("p", editor));
+      // Other documents have such a list as well.
+      document.implementation.createHTMLDocument("").adoptedStyleSheets = [];
+      return [read, ...seen];
+    });
+    assert.equal(read, 0);
+    assert.match(families[0], /^"Lexend for the Web", Tahoma/);
+    assert.match(families[1], /^"Lexend for the Web", Verdana/);
+    assert.equal(families[2], "Verdana");
   }));
 
 test("a stylesheet that changes while no component uses it is converted when one takes it again", () => using(

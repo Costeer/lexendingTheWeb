@@ -304,7 +304,9 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       if (!sheet || isOurs(sheet)) return false;
       let rules;
       try { rules = sheet.cssRules; }
-      catch {
+      catch (error) {
+        // Firefox: a script still fills it, and says when that is done.
+        if (error.name === "InvalidAccessError") return false;
         // Font services only declare fonts, and classes for their icon fonts.
         if (!/^https:\/\/fonts\.(?:googleapis\.com|bunny\.net)\//.test(sheet.href ?? "")) stop("unreadable stylesheet");
         return false;

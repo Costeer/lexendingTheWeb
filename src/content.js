@@ -675,17 +675,17 @@
   // Adopted stylesheets that cannot have changed since they were read.
   let current = new WeakSet();
   // Converts what is new in the stylesheets of these roots.
-  const convertSheets = (roots = allRoots(), edited = false) => {
+  const convertSheets = (roots = allRoots()) => {
     const read = new Set();
     let found = false;
     for (const root of roots) for (const sheet of sheetsOf(root)) {
       // Any number of components can share an adopted stylesheet.
       if (!read.has(sheet)) {
         const adopted = !sheet.ownerNode;
-        found = rules.convertSheet(sheet, adopted && (edited || !current.has(sheet))) || found;
+        found = rules.convertSheet(sheet, adopted && !current.has(sheet)) || found;
         if (adopted) current.add(sheet);
+        read.add(sheet);
       }
-      read.add(sheet);
       noteSheet(root, sheet);
     }
     if (found) sheetsConverted();
@@ -1803,20 +1803,25 @@
     // Rules that scripts add to a stylesheet leave no trace in the document.
     const ruleAdded = (event) => {
       if (event.detail === "component") components = true;
-      const owner = event.composedPath()[0];
+      const owner = event.composedPath()[0], known = owner === document || owner instanceof ShadowRoot;
+      if (known) event.preventDefault();
       if (owner?.sheet) globalThis.LexendRules.noteScripted(owner.sheet);
       if (!rules || event.detail === "component") return;
       guarded(() => {
-        if (!owner?.sheet) {
-          const edited = event.detail !== "adopted";
-          // A root that is not known yet is read when it is found.
-          if (!rootSheets.has(owner) || event.detail === "unused") { if (edited) current = new WeakSet(); return; }
-          const plain = edited ? [...owner.adoptedStyleSheets].filter((sheet) => !rules.layered(sheet)) : [];
-          convertSheets([owner], edited);
-          // Others can share a stylesheet that got its first layer.
-          if (plain.some(rules.layered)) convertSheets();
+        if (event.detail === "unused") { current = new WeakSet(); return; }
+        if (known && event.detail === "adopted") { if (rootSheets.has(owner)) convertSheets([owner]); return; }
+        if (known) {
+          // Any number of components can share it, so it says which one to read.
+          const sheet = owner.adoptedStyleSheets[event.detail.split(" ")[1]], layered = rules.layered(sheet);
+          if (!rules.convertSheet(sheet, true)) return;
+          current.add(sheet);
+          if (!layered && rules.layered(sheet)) convertSheets();
+          else if (rootSheets.has(owner)) noteSheet(owner, sheet);
+          sheetsConverted();
           return;
         }
+        // One inside a closed component seems to come from its host.
+        if (!owner?.sheet) return;
         const root = owner.getRootNode();
         if (rootSheets.has(root) && rules.convertInserted(owner.sheet, event.detail)) { noteSheet(root, owner.sheet); sheetsConverted(); }
       });

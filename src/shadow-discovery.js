@@ -20,8 +20,9 @@
   const NativeCustomEvent = CustomEvent;
   const test = RegExp.prototype.test;
   const fonts = /font(?!-(?:size|weight|style|stretch|variant|feature|variation|optical|kerning|synthesis|smooth|display|palette)\b)|--[\w-]+\s*:|(?:^|[{;\s])all\s*:|@import|:has\(|:focus-within|\\/i;
+  // Says whether the extension can look at that place itself.
   const announce = (target, detail) => {
-    try { apply(dispatch, target, [new NativeCustomEvent("lexend-rule", { detail, bubbles: true, composed: true })]); } catch {}
+    try { return !apply(dispatch, target, [new NativeCustomEvent("lexend-rule", { detail, bubbles: true, composed: true, cancelable: true })]); } catch { return false; }
   };
   const getter = (prototype, name) => Object.getOwnPropertyDescriptor(prototype, name)?.get;
   const ownerOf = getter(StyleSheet.prototype, "ownerNode"), sheetOf = getter(CSSRule.prototype, "parentStyleSheet");
@@ -29,46 +30,49 @@
   // Any number of trees can use a sheet without an element. Reading it in one
   // of them is enough. Where none is in the page, it is read when one comes.
   const { has: hasSheet, add: addSheet, delete: deleteSheet } = WeakSet.prototype, { get: lookUp, set: store } = WeakMap.prototype;
-  const { add, forEach } = Set.prototype, Reference = WeakRef, { deref } = WeakRef.prototype, users = new WeakMap();
-  const uses = (root, sheet) => {
-    if (!root || !apply(connected, root, [])) return false;
-    const sheets = apply(adoptedOf[root === document ? 0 : 1], root, []);
-    for (let i = 0; i < sheets.length; i++) if (sheets[i] === sheet) return true;
-    return false;
+  const Roots = WeakSet, Found = Set, { add, forEach } = Set.prototype, Reference = WeakRef, { deref } = WeakRef.prototype, users = new WeakMap();
+  const placeIn = (root, sheet) => {
+    const sheets = apply(connected, root, []) ? apply(adoptedOf[root === document ? 0 : 1], root, []) : [];
+    for (let i = 0; i < sheets.length; i++) if (sheets[i] === sheet) return i;
+    return -1;
   };
-  const userOf = (sheet) => {
+  const edited = (sheet) => {
     const { references } = apply(lookUp, users, [sheet]);
     for (let i = references.length - 1; i >= 0; i--) {
       const reference = references[i], root = apply(deref, reference, []), last = references.length - 1;
-      if (root && !uses(root, sheet)) continue;
+      const place = root ? placeIn(root, sheet) : 0;
+      if (root && (place < 0 || !announce(root, `edited ${place}`))) continue;
       references[i] = references[last];
-      if (root) { references[last] = reference; return root; }
+      if (root) { references[last] = reference; return; }
       references.length = last;
     }
-    return null;
+    announce(document, "unused");
   };
-  let adopting = new Set(), edits = new Set(), told = true;
+  let adopting = new Found(), edits = new Found(), telling = false;
   const tell = () => {
-    if (!told) return;
-    told = false;
+    if (telling) return;
+    telling = true;
     enqueue(() => {
-      const roots = adopting, sheets = edits, edited = new Set();
-      adopting = new Set(); edits = new Set(); told = true;
-      let unused = false;
-      apply(forEach, sheets, [(sheet) => { const root = userOf(sheet); if (root) apply(add, edited, [root]); else unused = true; }]);
-      if (unused) announce(document, "unused");
+      const roots = adopting, sheets = edits;
+      adopting = new Found(); edits = new Found(); telling = false;
+      apply(forEach, sheets, [edited]);
       apply(forEach, roots, [(root) => announce(root, "adopted")]);
-      apply(forEach, edited, [(root) => announce(root, "edited")]);
     });
   };
   const adopts = (root, sheets) => {
     if (root !== document && apply(rootMode, root, []) !== "open") return;
     for (let i = 0; i < sheets.length; i++) {
       let user = apply(lookUp, users, [sheets[i]]);
-      if (!user) apply(store, users, [sheets[i], user = { roots: new WeakSet(), references: [] }]);
+      if (!user) apply(store, users, [sheets[i], user = { roots: new Roots(), references: [] }]);
       if (apply(hasSheet, user.roots, [root])) continue;
       apply(addSheet, user.roots, [root]);
-      user.references[user.references.length] = new Reference(root);
+      const { references } = user;
+      if (references.length % 256 === 255) {
+        let kept = 0;
+        for (let j = 0; j < references.length; j++) if (apply(deref, references[j], [])) references[kept++] = references[j];
+        references.length = kept;
+      }
+      references[references.length] = new Reference(root);
     }
     apply(add, adopting, [root]);
     tell();
@@ -102,14 +106,19 @@
   }
   patch(CSSStyleSheet.prototype, "replaceSync", changed);
   patch(CSSStyleSheet.prototype, "replace", (sheet, values, done) => { done.then(changed, () => {}); });
+  const asked = new WeakSet();
   for (const prototype of [Document.prototype, ShadowRoot.prototype]) {
     const descriptor = Object.getOwnPropertyDescriptor(prototype, "adoptedStyleSheets");
     if (typeof descriptor?.set !== "function") continue;
     Object.defineProperty(prototype, "adoptedStyleSheets", { ...descriptor, get() {
       const sheets = apply(descriptor.get, this, []), before = [];
+      // Some ask for the list again and again.
+      if (apply(hasSheet, asked, [this])) return sheets;
+      apply(addSheet, asked, [this]);
       for (let i = 0; i < sheets.length; i++) before[i] = sheets[i];
       // Most libraries push to the list, which passes no setter.
       later(() => {
+        apply(deleteSheet, asked, [this]);
         let same = sheets.length === before.length;
         for (let i = 0; same && i < before.length; i++) same = sheets[i] === before[i];
         if (!same) adopts(this, sheets);
@@ -117,7 +126,7 @@
       return sheets;
     }, set(value) {
       apply(descriptor.set, this, [value]);
-      adopts(this, apply(descriptor.get, this, []));
+      try { adopts(this, apply(descriptor.get, this, [])); } catch { /* The page's own call has succeeded. */ }
     } });
   }
   // Nor does a new font in a rule that exists. It can only come through here.
