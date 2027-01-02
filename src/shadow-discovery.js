@@ -31,18 +31,21 @@
   // of them is enough. Where none is in the page, it is read when one comes.
   const { has: hasSheet, add: addSheet, delete: deleteSheet } = WeakSet.prototype, { get: lookUp, set: store } = WeakMap.prototype;
   const Roots = WeakSet, Found = Set, { add, forEach } = Set.prototype, Edits = Map, { has: hasEdit, set: setEdit, forEach: eachEdit } = Map.prototype, Reference = WeakRef, { deref } = WeakRef.prototype, users = new WeakMap();
-  const hostOf = getter(ShadowRoot.prototype, "host"), { getRootNode } = Node.prototype;
+  const rulesOf = getter(CSSStyleSheet.prototype, "cssRules"), hostOf = getter(ShadowRoot.prototype, "host"), { getRootNode } = Node.prototype;
   const placeIn = (root, sheet) => {
     if (!apply(connected, root, [])) return -1;
-    // The extension cannot see into closed components.
-    for (let at = root; at !== document; at = apply(getRootNode, apply(hostOf, at, []), [])) if (apply(rootMode, at, []) !== "open") return -1;
+    // The extension cannot see into closed components or other documents.
+    try { for (let at = root; at !== document; at = apply(getRootNode, apply(hostOf, at, []), [])) if (apply(rootMode, at, []) !== "open") return -1; }
+    catch { return -1; }
     const sheets = apply(adoptedOf[root === document ? 0 : 1], root, []);
     for (let i = 0; i < sheets.length; i++) if (sheets[i] === sheet) return i;
     return -1;
   };
-  const edited = (index, sheet) => {
+  const edited = (added, sheet) => {
     const { references } = apply(lookUp, users, [sheet]);
-    let known = false;
+    let known = false, index = null;
+    // What was inserted or deleted after that rule can have moved it.
+    try { if (added && apply(rulesOf, sheet, [])[added.index] === added.rule) index = added.index; } catch { /* Firefox: still loading. */ }
     for (let i = references.length - 1; i >= 0; i--) {
       const reference = references[i], root = apply(deref, reference, []), last = references.length - 1;
       const place = root ? placeIn(root, sheet) : 0;
@@ -84,7 +87,7 @@
     tell();
   };
   // Where all that happened is one new rule, only that one has to be read.
-  const changed = (sheet, index) => { if (apply(lookUp, users, [sheet])) { apply(setEdit, edits, [sheet, apply(hasEdit, edits, [sheet]) ? null : index]); tell(); } };
+  const changed = (sheet, index) => { if (apply(lookUp, users, [sheet])) { apply(setEdit, edits, [sheet, index === null || apply(hasEdit, edits, [sheet]) ? null : { index, rule: apply(rulesOf, sheet, [])[index] }]); tell(); } };
   // What a script does with something it was given shows when it is done.
   let waiting = [];
   const later = (look) => {

@@ -677,7 +677,7 @@
   // Firefox only shows a change of such a stylesheet where it has not yet, or
   // everywhere it has. So everything has to be shown before we change one.
   const firefox = CSS.supports("-moz-appearance", "none");
-  const showAll = () => { if (firefox) getComputedStyle(document.documentElement).color; };
+  const showAll = () => { if (firefox && document.documentElement) getComputedStyle(document.documentElement).color; };
   // Converts what is new in the stylesheets of these roots.
   const convertSheets = (roots = allRoots()) => {
     const read = new Set();
@@ -687,8 +687,7 @@
       if (!read.has(sheet)) {
         const unread = !sheet.ownerNode && !current.has(sheet);
         if (unread && !shown) { shown = true; showAll(); }
-        found = rules.convertSheet(sheet, unread) || found;
-        if (unread) current.add(sheet);
+        if (rules.convertSheet(sheet, unread)) { found = true; if (unread) current.add(sheet); }
         read.add(sheet);
       }
       noteSheet(root, sheet);
@@ -940,6 +939,7 @@
     if (!rules) return;
     rules.restore([...allSheets(), ...rules.constructed()]);
     rules = null;
+    current = new WeakSet();
     installedExtra = noExtra;
     inlineRevision = "";
     watching = false;

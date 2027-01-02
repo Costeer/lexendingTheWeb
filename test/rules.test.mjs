@@ -611,6 +611,30 @@ test("a stylesheet that a component in an editor shares is read where it changed
     assert.deepEqual(families.slice(2), ["Verdana", "Georgia"]);
   }));
 
+test("a font rule that others move at once, and a stylesheet that a component took to another document, are read", () => using(
+  `<!doctype html><style>body{font-family:Arial}</style><p class="a">A</p><p class="b">B</p><div></div><iframe></iframe>`, {}, async (page) => {
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const families = await page.evaluate(async () => {
+      const wait = () => new Promise((resolve) => setTimeout(resolve, 100)), sheet = new CSSStyleSheet(), host = document.querySelector("div");
+      sheet.replaceSync("i{color:red}");
+      document.adoptedStyleSheets = [sheet];
+      await wait();
+      // Without a place, each comes before the last one.
+      sheet.insertRule(".a{font-family:Georgia}");
+      sheet.insertRule(".a{color:blue}");
+      await wait();
+      host.attachShadow({ mode: "open" }).adoptedStyleSheets = [sheet];
+      await wait();
+      document.querySelector("iframe").contentDocument.body.append(host);
+      sheet.insertRule(".b{font-family:Georgia}");
+      await wait();
+      return [__family(".a"), __family(".b")];
+    });
+    for (const family of families) assert.match(family, /^"Lexend for the Web", Georgia/);
+    assert.deepEqual(errors, []);
+  }));
+
 test("a stylesheet that changes while no component uses it is converted when one takes it again", () => using(
   `<!doctype html><style>body{font-family:Arial}</style><main></main>`, {}, async (page) => {
     assert.deepEqual(await page.evaluate(async () => {
