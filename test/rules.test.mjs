@@ -709,6 +709,20 @@ test("a component that attaches itself is read once", () => using(
     assert.match(family, LEXEND);
   }));
 
+test("rules that a script adds to a group one by one do not make it read the others each time", () => using(
+  `<!doctype html><style>body{font-family:Arial}</style><style>@media{}</style><p>Text</p>`, {}, async (page) => {
+    const [reads, family] = await page.evaluate(async () => {
+      const group = document.styleSheets[1].cssRules[0], { get } = Object.getOwnPropertyDescriptor(CSSStyleRule.prototype, "style");
+      let reads = 0;
+      Object.defineProperty(CSSStyleRule.prototype, "style", { configurable: true, get() { reads++; return get.call(this); } });
+      for (let index = 0; index < 100; index++) group.insertRule(`${index ? `.c${index}` : "p"}{font-family:Georgia}`, index);
+      await new Promise((done) => setTimeout(done, 100));
+      return [reads, __family("p")];
+    });
+    assert.ok(reads < 1000, `${reads} rules were read`);
+    assert.match(family, /^"Lexend for the Web", Georgia/);
+  }));
+
 test("rules with variables that a script adds one by one cost no look at the page", () => using(
   `<!doctype html><style>body{font-family:Georgia}</style><main><h2>Title</h2></main>`, {}, async (page) => {
     const [reads, family] = await page.evaluate(async () => {

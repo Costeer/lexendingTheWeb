@@ -111,8 +111,15 @@
   };
   patch(CSSStyleSheet.prototype, "insertRule", (sheet, [text], index) => { if (apply(test, fonts, [text])) inserted(sheet, index); });
   patch(CSSStyleSheet.prototype, "addRule", (sheet, [selector, text, index]) => { if (apply(test, fonts, [`${selector}{${text}}`])) inserted(sheet, index ?? apply(rulesOf, sheet, []).length - 1); });
+  // One answer is enough for everything that was changed in a stylesheet.
+  const styled = new WeakSet();
+  const reread = (sheet) => {
+    if (!sheet || apply(hasSheet, styled, [sheet])) return;
+    apply(addSheet, styled, [sheet]);
+    enqueue(() => { apply(deleteSheet, styled, [sheet]); inserted(sheet, null); });
+  };
   for (const prototype of [CSSGroupingRule.prototype, CSSStyleRule.prototype]) {
-    patch(prototype, "insertRule", (rule, [text]) => { if (apply(test, fonts, [text])) inserted(apply(sheetOf, rule, []), null); });
+    patch(prototype, "insertRule", (rule, [text]) => { if (apply(test, fonts, [text])) reread(apply(sheetOf, rule, [])); });
   }
   patch(CSSStyleSheet.prototype, "replaceSync", (sheet) => changed(sheet, null));
   patch(CSSStyleSheet.prototype, "replace", (sheet, values, done) => { done.then(() => changed(sheet, null), () => {}); });
@@ -140,17 +147,11 @@
     } });
   }
   // Nor does a new font in a rule that exists. It can only come through here.
-  const styled = new WeakSet();
   const styleOf = Object.getOwnPropertyDescriptor(CSSStyleRule.prototype, "style"), readValue = CSSStyleDeclaration.prototype.getPropertyValue;
   if (styleOf?.get) Object.defineProperty(CSSStyleRule.prototype, "style", { ...styleOf, get() {
     const rule = this, style = apply(styleOf.get, rule, []), font = () => apply(readValue, style, ["font-family"]), before = font();
     later(() => {
-      const sheet = apply(sheetOf, rule, []);
-      // One answer is enough for everything that was changed in a stylesheet.
-      if (font() !== before && sheet && !apply(hasSheet, styled, [sheet])) {
-        apply(addSheet, styled, [sheet]);
-        enqueue(() => { apply(deleteSheet, styled, [sheet]); inserted(sheet, null); });
-      }
+      if (font() !== before) reread(apply(sheetOf, rule, []));
     });
     return style;
   } });
