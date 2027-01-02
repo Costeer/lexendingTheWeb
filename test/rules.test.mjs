@@ -434,13 +434,37 @@ test("a variable set inline follows the page's own priorities, and leaves nothin
     await lexend(page, "#gone p");
   }));
 
-test("a font from a variable that nobody sets falls back as it did", async () => {
-  await using(`<!doctype html><style>html,body{font-family:var(--site)}</style><p>Text</p>`, {}, (page) => lexend(page, "p"));
-  await using(`<!doctype html><style>body{font-family:Georgia}h2,div{font-family:var(--none)}</style><h2>Title</h2><div contenteditable="true">Draft</div><p>Text</p>`, { settings: { scope: "body" } }, async (page) => {
-    await page.waitForFunction(() => /^Georgia/.test(__family("h2")) && /^Georgia/.test(__family("div")));
-    await lexend(page, "p");
+test("a font whose variable is missing is the page's own around it", async () => {
+  const georgia = "body{font-family:Georgia}", body = '<h2>Title</h2><div contenteditable="true">Draft</div><p>Text</p>';
+  const check = async (css, html, expected, change) => using(`<!doctype html><style>${css}</style>${html}`, { settings: { scope: "body" } }, async (page) => {
+    if (change) await page.evaluate(change, body);
+    await page.waitForFunction((expected) => Object.entries(expected).every(([selector, family]) => __family(selector)?.startsWith(family)), expected, { timeout: 5000 });
   });
+  const lexend = { p: '"Lexend for the Web"' }, kept = { ...lexend, h2: "Georgia", div: "Georgia" };
+  for (const css of ["html,body{font-family:var(--site)}", ":where(html){font-family:var(--site,inherit)}"]) await check(css, "<p>Text</p>", lexend);
+  for (const css of ["h2,div{font-family:var(--none)}", "h2,div{font-family:var(--none,inherit)}", ".theme{--some:Arial}h2,div{font-family:var(--some)}", "*{font-family:var(--none)}body{font-family:Georgia}"]) await check(georgia + css, body, kept);
+  await check(`${georgia}section{font-family:var(--none)}`, `<section>${body}</section>`, kept);
+  await check(`${georgia}h2,div{font-family:var(--none)}`, "<main></main>", kept, (body) => { document.querySelector("main").innerHTML = body; });
 });
+
+test("variables that frameworks leave empty and names of their code fonts need no second conversion", () => using(
+  `<!doctype html><style>:root{--mono:'__Geist_Mono_9a8899'}body{font-family:Georgia}.btn{--btn: ;font-family:var(--btn)}code{font-family:var(--mono,monospace)}.mono{font-family:var(--mono)}</style>
+   <button class="btn"><svg><path/></svg> Save</button><code>code</code><p class="mono">code</p>`, {}, async (page) => {
+    await settled(page);
+    await lexend(page, ".btn");
+    await own(page, { code: "__Geist_Mono_9a8899", ".mono": "__Geist_Mono_9a8899" });
+    assert.equal(await page.evaluate(() => document.querySelectorAll("[data-lexend]").length), 0);
+  }));
+
+test("an editor with an inline font, a text field and old markup keep what the page gives them", () => using(
+  `<!doctype html><style>body{font-family:Georgia}.content{font-family:inherit}#old{font-family:monospace}#icon{font-family:SiteIcons}@scope (.card){font-family:Verdana}</style>
+   <div class="cm-editor" style="font-family:Arial"><div class="content">Draft</div><h2>Title</h2></div><textarea data-lexend-ignore>Text</textarea>
+   <font face="Arial" id="old">Text</font><p style="font-family:Arial">Text</p><i id="icon">&#xf007; Profile</i><div class="card">Text</div>
+   <svg font-family="Arial"><svg><text>x</text></svg></svg>`, { settings: { scope: "body" } }, async (page) => {
+    await own(page, { ".content": "Arial", h2: "Arial", textarea: "monospace", "#old": "monospace", text: "Arial" });
+    await lexend(page, "p", ".card");
+    assert.match((await fonts(page, "#icon"))[0], /^SiteIcons, "Lexend for the Web"/);
+  }));
 
 test("fonts of drawings, icon fonts that fill gaps and names like our own stay as the page has them", () => using(
   `<!doctype html><style>:root{--icons:SiteIcons;--lexend-font:"Lexend",Arial}body{font-family:Georgia}.gap{font-family:Arial,var(--icons)}.named{font-family:var(--lexend-font)}</style>
@@ -520,6 +544,18 @@ test("text that streams into the padding of its box is repaired", () => repairin
    <div class="box">MMMM MMMM</div><div class="next">Read more</div><div style="height:80px">End</div>`, async (page) => {
     await page.evaluate(() => document.querySelector(".box").firstChild.appendData(" MMMM"));
     await page.waitForFunction(() => document.querySelector(".box").offsetHeight > 88, null, { timeout: 5000 });
+  }));
+
+test("a paragraph that streams into the padding around it is repaired", () => repairing(
+  `<!doctype html><style>body{width:600px;font:16px/18px Arial}</style><section><div style="width:172px;height:30px;padding-bottom:16px"><p style="margin:0">Hi</p></div></section><div style="height:1500px">End</div>`, async (page) => {
+    await page.evaluate(() => document.querySelector("p").firstChild.appendData(" MMMM MMMM MMMM"));
+    await page.waitForFunction(() => document.querySelector("section div").offsetHeight > 46, null, { timeout: 5000 });
+  }));
+
+test("a theme that puts a picture behind longer text gives it a backdrop", () => repairing(
+  `<!doctype html><style>body{width:600px;font:16px/24px Arial}.dark{color:#fff;background:#111 url(data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=)}</style><main><section style="width:229px"><p>MMMM MMMM MMMM MMMM</p></section><div style="height:1500px">End</div></main>`, async (page) => {
+    await page.evaluate(() => { document.body.className = "dark"; });
+    await page.waitForFunction(() => getComputedStyle(document.querySelector("p")).backgroundColor !== "rgba(0, 0, 0, 0)", null, { timeout: 5000 });
   }));
 
 test("words that stream into a narrow block stay whole", () => repairing(

@@ -36,7 +36,7 @@ test("headings, code and icons keep their own font inside converted text", () =>
     const family = (selector) => page.evaluate((selector) => __family(selector), selector);
     for (const selector of ["h1", "h1 span", "div"]) assert.equal(await family(selector), "Arial", selector);
     assert.equal(await family("h2"), "Georgia");
-    assert.match(await family(".icon"), /^"Site Icons"(?:, "Lexend Nerd Symbols")?$/, "only missing icons come from elsewhere");
+    assert.match(await family(".icon"), /^"Site Icons"(?:, "Lexend|$)/, "only what the icon font lacks comes from elsewhere");
     assert.match(await family("p.own"), /^"Lexend for the Web", Verdana/, "a layered mark outranks an author's important rule");
     assert.equal(await family("p.own code"), "Verdana", "code keeps the font it had, not the one its paragraph was given");
     await page.evaluate(() => __update({ scope: "all" }));

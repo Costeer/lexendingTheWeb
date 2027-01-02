@@ -744,6 +744,12 @@
       }
       return false;
     };
+    // A block can reach into the padding of the one that holds it, too.
+    const spills = (element) => {
+      const parent = ancestor(element);
+      return styleFor(element).display !== "inline" && parent && parent !== document.body && !/auto|scroll/.test(styleFor(parent).overflowY)
+        && boxFor(element).bottom > inside(parent) + 1;
+    };
     const grewFreely = (branch, region, targets) => withMeasurements(() => {
       const before = traces.get(branch);
       if (!before || before.media || branch.shadowRoot || [...region.nested].some((root) => region.owner(root.host) === branch)) return false;
@@ -753,7 +759,7 @@
         for (; current && current !== document.body && !growing.has(current); current = ancestor(current)) {
           // A panel with a scrollbar takes any amount of text.
           if (!branch.contains(current) && /auto|scroll/.test(styleFor(current).overflowY)) break;
-          if (edits.has(current) || !flows(current, before.boxes.get(current)) || !calmAround(current, () => true)) return false;
+          if (edits.has(current) || !flows(current, before.boxes.get(current)) || spills(current) || !calmAround(current, () => true)) return false;
           growing.add(current);
         }
       }
@@ -761,7 +767,7 @@
       for (const element of texts) {
         if (before.boxes.has(element)) continue;
         for (let current = element; !growing.has(current); current = current.parentElement) {
-          if (current === branch || !flows(current)) return false;
+          if (current === branch || !flows(current) || spills(current)) return false;
           growing.add(current);
         }
         if (/\p{Script=Hangul}/u.test(element.textContent)) return false;
@@ -791,7 +797,9 @@
         }
         repairSolidContrast();
       }
-      traces.set(branch, trace(branch, [branch], others));
+      const left = trace(branch, [branch], others);
+      if (left) left.flowed = true;
+      traces.set(branch, left);
     };
     // The same goes for plain prose that is seen for the first time: blocks of
     // words above each other, in boxes that hold all of them. Words wrap as
@@ -884,7 +892,10 @@
       aroundPaint = around;
       for (const [branch, scopes] of scopesByBranch(region)) {
         const previous = traces.get(branch), current = previous ? trace(branch, scopes, previous.others, previous) : null;
-        if (!current) changed.add(branch);
+        // What its text takes up in the page's own font is not known, which
+        // only matters once a picture is behind it.
+        if (!current || previous.flowed && (around !== before || current.paint !== previous.paint)
+            && (/url\(/.test(current.paint) || onPicture(branch, [...textElementsIn(branch)]))) changed.add(branch);
         else if (around !== before || current.paint !== previous.paint) { repainted.add(branch); previous.paint = current.paint; }
       }
       return { changed, repainted, around: around !== before };
