@@ -414,7 +414,7 @@ test("a component that renders again keeps its headings, controls and editors", 
 test("an icon font in a variable stays first, with text and missing icons after it", () => using(
   `<!doctype html><style>:root{--icons:SiteIcons,Arial;--alias:var(--icons);--code:monospace}.i{font-family:var(--alias)}.c{font-family:var(--code)}b{font-family:inherit}.t{--icons:Georgia}</style>
    <p class="i">Text <b>inside</b></p><code></code><p class="c">Code</p><p class="i t" style="--alias:var(--icons)">Text</p>`, {}, async (page) => {
-    await own(page, { ".i": 'SiteIcons, "Lexend for the Web", SiteIcons, Arial, "Lexend Nerd Symbols"', b: "SiteIcons, Arial", ".c": "monospace", ".t": '"Lexend for the Web", Georgia, "Lexend Nerd Symbols"' });
+    await own(page, { ".i": 'SiteIcons, "Lexend for the Web", SiteIcons, Arial, "Lexend Nerd Symbols"', b: 'SiteIcons, "Lexend for the Web", SiteIcons, Arial, "Lexend Nerd Symbols"', ".c": "monospace", ".t": '"Lexend for the Web", Georgia, "Lexend Nerd Symbols"' });
   }));
 
 test("a variable set inline follows the page's own priorities, and leaves nothing behind", () => using(
@@ -436,16 +436,43 @@ test("a variable set inline follows the page's own priorities, and leaves nothin
 
 test("a font whose variable is missing is the page's own around it", async () => {
   const georgia = "body{font-family:Georgia}", body = '<h2>Title</h2><div contenteditable="true">Draft</div><p>Text</p>';
-  const check = async (css, html, expected, change) => using(`<!doctype html><style>${css}</style>${html}`, { settings: { scope: "body" } }, async (page) => {
+  const check = async (css, html, expected, change, scope = "body") => using(`<!doctype html><style>${css}</style>${html}`, { settings: { scope } }, async (page) => {
     if (change) await page.evaluate(change, body);
     await page.waitForFunction((expected) => Object.entries(expected).every(([selector, family]) => __family(selector)?.startsWith(family)), expected, { timeout: 5000 });
   });
   const lexend = { p: '"Lexend for the Web"' }, kept = { ...lexend, h2: "Georgia", div: "Georgia" };
   for (const css of ["html,body{font-family:var(--site)}", ":where(html){font-family:var(--site,inherit)}"]) await check(css, "<p>Text</p>", lexend);
   for (const css of ["h2,div{font-family:var(--none)}", "h2,div{font-family:var(--none,inherit)}", ".theme{--some:Arial}h2,div{font-family:var(--some)}", "*{font-family:var(--none)}body{font-family:Georgia}"]) await check(georgia + css, body, kept);
-  await check(`${georgia}section{font-family:var(--none)}`, `<section>${body}</section>`, kept);
+  for (const where of ["body", "main"]) await check(`${where}{font-family:Georgia}section{font-family:var(--none)}`, `<main><section>${body}</section></main>`, kept);
+  await check(`:root{--wrong:Source Sans 3,serif}html{font-family:Georgia}body{font-family:var(--wrong)}`, body, kept);
   await check(`${georgia}h2,div{font-family:var(--none)}`, "<main></main>", kept, (body) => { document.querySelector("main").innerHTML = body; });
+  await check(`${georgia}h2{font-family:var(--none)}`, body, kept, () => __update({ scope: "body" }), "all");
+  await check(`${georgia}.theme{--some:Arial}h2,div{font-family:var(--some)}`, `<main class="theme">${body}</main>`, kept, () => { document.querySelector("main").className = ""; });
+  await check(`${georgia}.none{font-family:var(--none)}`, body, kept, () => { document.querySelector("h2").style.fontFamily = "var(--none)"; document.querySelector("div").className = "none"; });
 });
+
+test("a reverted font is the browser's own, whatever the page's layers say", () => using(
+  `<!doctype html><style>@layer site{.code{font-family:Georgia}}section *{all:revert}body{font-family:Arial}</style><section><pre><b class="code">code</b></pre><p class="code">Text</p></section>`, {}, async (page) => {
+    await own(page, { b: "monospace", p: '"Lexend for the Web", Arial, "Lexend Nerd Symbols"' });
+  }));
+
+test("rules with variables that a script adds one by one cost no look at the page", () => using(
+  `<!doctype html><style>body{font-family:Georgia}</style><main><h2>Title</h2></main>`, {}, async (page) => {
+    const [reads, family] = await page.evaluate(async () => {
+      const read = getComputedStyle, style = document.head.appendChild(document.createElement("style"));
+      let reads = 0;
+      globalThis.getComputedStyle = (...values) => { reads++; return read(...values); };
+      for (let index = 0; index < 50; index++) {
+        style.sheet.insertRule(`.c${index}{font-family:var(--face,inherit)}`, index);
+        document.querySelector("main").append(Object.assign(document.createElement("p"), { className: `c${index}`, textContent: "Text" }));
+      }
+      await new Promise((done) => setTimeout(done, 100));
+      globalThis.getComputedStyle = read;
+      return [reads, __family(".c49")];
+    });
+    assert.equal(reads, 0);
+    assert.match(family, LEXEND);
+  }));
 
 test("variables that frameworks leave empty and names of their code fonts need no second conversion", () => using(
   `<!doctype html><style>:root{--mono:'__Geist_Mono_9a8899'}body{font-family:Georgia}.btn{--btn: ;font-family:var(--btn)}code{font-family:var(--mono,monospace)}.mono{font-family:var(--mono)}</style>
@@ -460,10 +487,17 @@ test("an editor with an inline font, a text field and old markup keep what the p
   `<!doctype html><style>body{font-family:Georgia}.content{font-family:inherit}#old{font-family:monospace}#icon{font-family:SiteIcons}@scope (.card){font-family:Verdana}</style>
    <div class="cm-editor" style="font-family:Arial"><div class="content">Draft</div><h2>Title</h2></div><textarea data-lexend-ignore>Text</textarea>
    <font face="Arial" id="old">Text</font><p style="font-family:Arial">Text</p><i id="icon">&#xf007; Profile</i><div class="card">Text</div>
-   <svg font-family="Arial"><svg><text>x</text></svg></svg>`, { settings: { scope: "body" } }, async (page) => {
+   <svg font-family="Arial"><svg><text role="heading">x</text></svg></svg>`, { settings: { scope: "body" } }, async (page) => {
     await own(page, { ".content": "Arial", h2: "Arial", textarea: "monospace", "#old": "monospace", text: "Arial" });
     await lexend(page, "p", ".card");
     assert.match((await fonts(page, "#icon"))[0], /^SiteIcons, "Lexend for the Web"/);
+    await page.evaluate(async () => {
+      document.body.insertAdjacentHTML("beforeend", '<section style="font-family:Arial"><h1>Title</h1></section>');
+      await new Promise((done) => setTimeout(done, 50));
+      document.querySelector("section").contentEditable = "true";
+      await new Promise((done) => setTimeout(done, 50));
+    });
+    await own(page, { h1: "Arial" });
   }));
 
 test("fonts of drawings, icon fonts that fill gaps and names like our own stay as the page has them", () => using(

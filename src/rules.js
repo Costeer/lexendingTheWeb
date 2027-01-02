@@ -8,20 +8,19 @@
   // becomes
   //
   //   .who { font-family: var(--lexend-on,) Roboto, Arial var(--lexend-glyphs,);
-  //          --lexend-own: Roboto, Arial; --lexend-kind: initial }
+  //          --lexend-own: Roboto, Arial }
   //
   // From then on the browser does the work. New elements, classes, states,
   // media queries and themes get the right font from the page's own cascade,
   // without a script looking at them. Headings, code, icons and editors only
   // have to empty the two inherited variables, and what would have inherited
-  // the page's font takes it from `--lexend-own`. `--lexend-kind` is empty
-  // below code and icon fonts, where nothing that inherits is converted.
-  const ON = "--lexend-on", GLYPHS = "--lexend-glyphs", OWN = "--lexend-own", KIND = "--lexend-kind", UA = "--lexend-ua", OFF = "--lexend-off", ICON = "--lexend-icon", ICONIC = "--lexend-iconic", GENERATED = "--lexend-generated", EDITED = "--lexend-edited";
+  // the page's font takes it from `--lexend-own`.
+  const ON = "--lexend-on", GLYPHS = "--lexend-glyphs", OWN = "--lexend-own", SAID = "--lexend-said", PLAIN = "--lexend-plain", UA = "--lexend-ua", OFF = "--lexend-off", ICON = "--lexend-icon", GENERATED = "--lexend-generated", EDITED = "--lexend-edited";
   const LEXEND = '"Lexend for the Web"', SYMBOLS = '"Lexend Nerd Symbols"';
   const NATIVE = "data-lexend-native";
 
   const iconFont = /icomoon|glyph|pictogram|icon|symbol|awesome|dingbat|wingding|musescore|mscore|creative[\s-]*commons|fontello|entypo|octicon|ionicon|^cc$/i;
-  const codeFont = /monospace|mono(?![a-z])|menlo|monaco|consolas|courier|iosevka|fira[\s-]*code|source[\s-]*code/i;
+  const codeFont = /monospace|mono(?![a-z])|menlo|monaco|consolas|courier|iosevka|fira[\s_-]*code|source[\s_-]*code/i;
 
   // ---- Font lists --------------------------------------------------------
 
@@ -69,36 +68,37 @@
   };
   // What an element gets that takes the font around it. Inheriting the font
   // itself would bring Lexend into headings, and leave the root without one.
-  // Inside an editor with fonts of its own it is right, and `--lexend-edited`
-  // makes this invalid there, which means the same.
-  const inherited = (initial) => `var(${KIND},var(${ON},)) var(${OWN},${initial}) var(${KIND},var(${GLYPHS},)) var(${EDITED},)`;
+  // Everywhere else it is right, as it is inside an editor with fonts of its
+  // own, and `--lexend-plain` and `--lexend-edited` make this invalid there,
+  // which means the same.
+  const around = (initial) => `var(${OWN},${initial}) var(${PLAIN},) var(${EDITED},)`;
+  const inherited = (initial) => `var(${ON},) ${around(initial)} var(${GLYPHS},)`;
   const declarationsFor = (family, initial) => {
     const keyword = family.toLowerCase();
-    if (keyword === "inherit" || keyword === "unset") return [["font-family", inherited(initial)], [OWN, "inherit"], [KIND, "inherit"]];
+    if (keyword === "inherit" || keyword === "unset") return [["font-family", inherited(initial)], [OWN, "inherit"]];
     // What the browser gives an element is in our own layer, if anywhere.
-    if (keyword === "revert") return [["font-family", `var(${UA},${inherited(initial)})`], [OWN, "revert-layer"], [KIND, "revert-layer"]];
+    if (keyword === "revert") return [["font-family", `var(${UA},${inherited(initial)})`], [OWN, `var(${UA}-own,inherit)`]];
     if (keyword === "initial") family = initial;
     const kind = kindOf(family), names = variablesIn(family);
-    if (kind !== "text" || !names.length) return [["font-family", convertedFamily(family, kind, initial)], [OWN, family], [KIND, kind === "text" ? "initial" : " "]];
-    return conditional(family, names);
+    if (kind === "icon" || !names.length) return [["font-family", convertedFamily(family, kind, initial)], [OWN, family]];
+    // Where a variable is missing, the font is the one around the element.
+    const said = `var(${SAID},${around(initial)})`;
+    return [["font-family", kind === "code" ? said : `${iconsIn(family)} ${unless(names, `var(${ON},)`)} ${said} ${unless(names, `var(${GLYPHS},)`)}`],
+      [SAID, family.replace(/,\s*(?:inherit|unset|revert)?\s*\)/g, ")")], [OWN, `var(${SAID},inherit)`]];
   };
   // What a converted style said before, as read from its copy.
   const authored = (style) => {
     const own = style.getPropertyValue(OWN).trim();
-    return own === "revert-layer" ? "revert" : own || "inherit";
+    return own.startsWith(`var(${UA}`) ? "revert" : own.startsWith(`var(${SAID}`) ? style.getPropertyValue(SAID).trim() : own || "inherit";
   };
   // A variable can hold an icon or code font in one place and not in another.
   // The rule that sets it then says so in variables of its own: an empty one
-  // for a code font, and for an icon font another one and the font's name.
-  const unless = (names, value, mark = OFF) => names.reduceRight((rest, name) => `var(${mark}${name}${rest === null ? "" : `,${rest}`})`, value);
+  // for a code font, and the name of an icon font.
+  const unless = (names, value) => names.reduceRight((rest, name) => `var(${OFF}${name}${rest === null ? "" : `,${rest}`})`, value);
   // Only an icon font that comes first is one. After others it fills gaps.
-  const first = (family) => variablesIn(split(family)[0]);
-  const iconsIn = (family) => first(family).map((name) => `var(${ICON}${name},)`).join(" ");
-  const iconicIn = (family) => unless(first(family), null, ICONIC);
-  const conditional = (family, names) => [["font-family", `${iconsIn(family)} ${unless(names, `var(${ON},)`)} ${family} ${unless(names, `var(${GLYPHS},)`)}`],
-    [OWN, family], [KIND, unless(names, iconicIn(family))]];
+  const iconsIn = (family) => variablesIn(split(family)[0]).map((name) => `var(${ICON}${name},)`).join(" ");
   // Pages have variables that start with `--lexend-` too.
-  const convertedFont = /var\(--lexend-(?:on|glyphs),\)/, ownVariable = /^--lexend-(?:own$|kind$|(?:off|icon|iconic)--)/;
+  const convertedFont = /var\(--lexend-(?:on|glyphs|said),/, ownVariable = /^--lexend-(?:own$|said$|(?:off|icon)--)/;
   // `all` hides the priority of what it sets from Chrome.
   const priorityOf = (style) => style.getPropertyPriority("font-family") || style.getPropertyPriority("all");
   // `font: var(--title)` hides its family in a list of other values, and the
@@ -111,14 +111,14 @@
   // boundaries read `--lexend-own`, which only the page's rules set on them.
   const controls = "button,input,select";
   const staticCss = ({ headings, text, control, extra, selectors: { code, ignored, editors } }) => {
-    const off = `${ON}:;${GLYPHS}:`, lexend = (family) => `var(${ON},) ${family} var(${GLYPHS},)`;
-    return `@layer lexend{html{${ON}:${LEXEND},;${GLYPHS}:,${SYMBOLS};font-family:${lexend(text)}}
-${controls}{${OWN}:${control};${KIND}:initial;font-family:${lexend(control)}}
-${code}{${off};${OWN}:monospace;${KIND}: }
-math{${off};${OWN}:math;${KIND}: }textarea{${OWN}:monospace}
-${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-family:var(${OWN},${text}) var(${EDITED},)}svg[font-family],svg :is(${ignored}){font-family:revert-layer}${extra.edited ? `:is(${editors})>*{${EDITED}:0}` : ""}}
+    const off = `${ON}:;${GLYPHS}:;${PLAIN}:`, lexend = (family) => `var(${ON},) ${family} var(${GLYPHS},)`;
+    return `@layer lexend{html{${ON}:${LEXEND},;${GLYPHS}:,${SYMBOLS};font-family:${lexend(text)}}body{${PLAIN}:0}
+${controls}{${OWN}:${control};font-family:${lexend(control)}}
+${code}{${off};${OWN}:monospace}
+math{${off};${OWN}:math}textarea{${OWN}:monospace}
+${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-family:var(${OWN},${text}) var(${EDITED},)}svg[font-family],svg :is(${headings ? `${headings},` : ""}${ignored}){font-family:revert-layer}${extra.edited ? `:is(${editors})>*{${EDITED}:0}` : ""}}
 ${extra.pseudo ? `@property ${GENERATED}{syntax:"*";inherits:false}${extra.pseudo}{${GENERATED}: }` : ""}
-${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${controls}{${UA}:${lexend(control)}}${code},textarea{${UA}:monospace}math{${UA}:math}}` : ""}`;
+${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own{syntax:"*";inherits:false}@layer lexend{${controls}{${UA}:${lexend(control)};${UA}-own:${control}}${code},textarea{${UA}:monospace;${UA}-own:monospace}math{${UA}:math;${UA}-own:math}}` : ""}`;
   };
 
   // ---- Finding rules -----------------------------------------------------
@@ -243,8 +243,6 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
     // The page's own text for pseudo-elements keeps its font. Rules that style
     // elements as well leave it out where a variable says they style those.
     const generated = new Set();
-    // Variables without which a font becomes the one around the element.
-    const bare = { names: new Set(), uses: 0 };
 
     // What has to be declared for a font, or null where only looking at the
     // elements can tell: what the rules below one in the cascade say.
@@ -253,7 +251,6 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
       reverts ||= family === "revert";
       for (const name of variablesIn(family)) use(name);
       if (family.includes("var(")) weigh(family);
-      for (const [, name] of family.matchAll(/var\(\s*(--[^\s,)]+)\s*(?:,\s*(?:inherit|unset|revert)?\s*)?\)/g)) { bare.names.add(name); bare.uses++; }
       return declarationsFor(family, initial);
     };
     const convertRule = (rule, style, family) => {
@@ -280,7 +277,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
       if (!family) {
         if (hidesFont(style)) { if (!split(selectorOf(rule)).every((item) => pseudoElement.test(item))) stop("font shorthand"); }
         // A script took the font out again.
-        else if (converted.delete(rule)) for (const name of [OWN, KIND]) style.removeProperty(name);
+        else if (converted.delete(rule)) for (const name of [OWN, SAID]) style.removeProperty(name);
         return;
       }
       if (converted.get(rule)?.applied === family) return;
@@ -341,12 +338,13 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
     const companionsFor = (name, value) => {
       const inner = variablesIn(value), kind = kindOf(value), all = /^(?:inherit|unset|revert)$/.test(value) ? "inherit" : kind === "text" && inner.length ? null : "initial";
       const list = [[OFF + name, kind === "code" ? " " : all ?? unless(inner, null)]];
-      if (iconic) list.push([ICON + name, kind === "icon" ? `${split(value)[0]},` : all ?? (iconsIn(value) || "initial")], [ICONIC + name, kind === "icon" ? " " : all ?? iconicIn(value) ?? "initial"]);
+      if (iconic) list.push([ICON + name, kind === "icon" ? `${split(value)[0]},` : all ?? (iconsIn(value) || "initial")]);
       return list;
     };
     const notice = (name, value) => {
       if (/^(?:inherit|unset|revert|initial)$/.test(value)) return;
       if (value === "revert-layer") { stop("revert-layer"); return; }
+      if (!CSS.supports("font-family", value)) { stop("invalid font"); return; }
       const inner = variablesIn(value), kinds = kindOf(value) !== "text" ? codes : named(value) ? texts : null;
       for (const other of inner) use(other);
       if (inner.length) { aliases.set(name, new Set([...aliases.get(name) ?? [], ...inner])); weigh(value); }
@@ -417,13 +415,13 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@layer lexend{${con
           companions.delete(rule);
           if (!converted.delete(rule)) return;
           style.removeProperty(OWN);
-          style.removeProperty(KIND);
+          style.removeProperty(SAID);
           // The page may have set another font since.
           if (style.fontFamily === before.applied) style.setProperty("font-family", before.family, before.priority);
         });
       } catch { /* Unreadable, so never converted. */ }
     };
-    return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, declare, names, bare, edit: () => { edited = true; }, imports: (sheet) => importing.has(sheet), constructed: () => constructed.map((sheet) => sheet.deref()).filter(Boolean), unsettled: () => grew || unweighed, revision: () => [names.size, mixed, iconic, important].join(),
+    return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, declare, names, edit: () => { edited = true; }, imports: (sheet) => importing.has(sheet), constructed: () => constructed.map((sheet) => sheet.deref()).filter(Boolean), unsettled: () => grew || unweighed, revision: () => [names.size, mixed, iconic, important].join(),
       important: () => important, extra: () => ({ pseudo: [...generated].join(), reverts, edited }) });
   };
 

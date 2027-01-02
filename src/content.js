@@ -664,35 +664,9 @@
       if (observedRoots.has(document)) for (const root of allRoots()) convertInline(inlineFonts(root));
     }
     const extra = JSON.stringify(rules.extra());
-    if (extra !== installedExtra) {
-      installedExtra = extra;
-      for (const root of allRoots()) installBoundaries(root);
-    }
-    checkVariables();
-  };
-  // Where its variable is missing, an element takes the font around it. That
-  // has Lexend in it, and what is inside no longer knows the page's own. Only
-  // what keeps its font shows that, and pages where nothing does are right.
-  let missing = false, checkedUses = 0;
-  const ownFont = (style) => style.getPropertyValue("--lexend-own");
-  const checkVariables = () => {
-    const { names, uses } = rules.bare;
-    if (uses === checkedUses || !observedRoots.has(document)) return;
-    checkedUses = uses;
-    const style = getComputedStyle(document.body ?? document.documentElement);
-    if (!ownFont(style) && !style.fontFamily.startsWith(LEXEND)) { giveUp("missing variable"); return; }
-    missing = [...names].some((name) => !style.getPropertyValue(name));
-    if (missing) for (const root of allRoots()) checkKept(root);
-  };
-  const checkKept = (top) => {
-    const kept = `${effective.scope === "all" ? "" : `${headingSelector},`}${semanticSelector},${editorSelector}`;
-    const around = [document.documentElement, document.body].some((element) => element && ownFont(getComputedStyle(element)));
-    for (const element of [...top.matches?.(kept) ? [top] : [], ...top.querySelectorAll(kept)]) {
-      // Most drawings are icons.
-      if (element.localName === "svg" && !element.querySelector("text,foreignObject")) continue;
-      const style = getComputedStyle(element);
-      if (style.fontFamily.startsWith(LEXEND) || around && !ownFont(style)) { giveUp("missing variable"); return; }
-    }
+    if (extra === installedExtra) return;
+    installedExtra = extra;
+    for (const root of allRoots()) installBoundaries(root);
   };
   // Fonts that no stylesheet sets: inline styles and <font face>.
   const namesFont = (style) => /font|\ball\s*:/i.test(style) || [...rules.names].some((name) => style.includes(name));
@@ -742,7 +716,12 @@
       for (const name of [...style]) if (ownVariable.test(name)) style.removeProperty(name);
     }
     // Editors save what is inside them, so nothing is written there.
-    if (editorOwned(element)) { watchEditors(); if (style.fontFamily || font) rules.edit(); return element.hasAttribute(FAMILY) ? [element, []] : null; }
+    if (editorOwned(element)) {
+      watchEditors();
+      if (style.fontFamily || hidesFont(style) || element.hasAttribute("face")) rules.edit();
+      if (style.fontFamily.includes("var(") && getComputedStyle(element).fontFamily.startsWith(LEXEND)) giveUp("missing variable");
+      return element.hasAttribute(FAMILY) ? [element, []] : null;
+    }
     const inline = own?.value ?? style?.fontFamily ?? "", priority = own?.priority ?? (style ? priorityOf(style) : "");
     if (!inline && style && hidesFont(style)) { giveUp("font shorthand"); return null; }
     let family = inline || (font ? element.getAttribute("face") ?? "" : "");
@@ -778,7 +757,6 @@
     for (const style of styles) if (rules.convertSheet(style.sheet)) sheetsConverted();
     if (fonts.length) convertInline(fonts);
     for (const host of hosts) convertRoot(host.shadowRoot);
-    if (missing) checkKept(top);
   };
   const convertRoot = (root) => {
     components = true;
@@ -845,7 +823,6 @@
     observe(document);
     convertInline(inlineFonts(document));
     protectCounters(counters(document));
-    checkVariables();
     // Scripts that define or attach a component announce it, and markup shows
     // it in names and slots. Without either, one can only be a plain element
     // that came with a shadow tree, which is rare enough to look for later.
@@ -915,8 +892,7 @@
     rules = null;
     installedExtra = noExtra;
     inlineRevision = "";
-    watching = missing = false;
-    checkedUses = 0;
+    watching = false;
     for (const root of allRoots()) {
       for (const type of sheetEvents) root.removeEventListener(type, sheetLoaded, true);
       for (const counter of root.querySelectorAll(`[${NATIVE}]`)) counter.removeAttribute(NATIVE);
@@ -935,7 +911,7 @@
             if (!target.hasAttribute(FAMILY)) { reconvert.add(target); scheduleFrame(); }
           } else if (attributeName === "class" ? !editorClasses.test(`${target.getAttribute("class")} ${oldValue}`) : !boundaryAttributes.includes(attributeName)) continue;
           else if (!editorOwned(target)) convertPart(target);
-          else { surrender(target); styled.delete(target); if (missing) checkKept(target); }
+          else { surrender(target); styled.delete(target); convertInline([target, ...inlineFonts(target)]); }
           continue;
         }
         if (type !== "childList") continue;
