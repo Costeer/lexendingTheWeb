@@ -709,6 +709,42 @@ test("a component that attaches itself is read once", () => using(
     assert.match(family, LEXEND);
   }));
 
+test("formulas of KaTeX and MathJax keep their fonts, also after a reset", async () => {
+  const html = `<!doctype html><style>span{font:inherit}body{font-family:Georgia}.katex{font:1.2em KaTeX_Main,serif}.mathnormal{font-family:KaTeX_Math}</style>
+    <p>Text <span class="katex"><span class="mord">2</span><span class="mathnormal">x</span></span> <span class="MathJax"><span id="jax" style="font-family:MathJax_Main">y</span></span></p>`;
+  for (const engine of [undefined, "elements"]) await using(html, { engine }, async (page) => {
+    await lexend(page, "p");
+    await own(page, { ".katex": "KaTeX_Main, serif", ".mord": "KaTeX_Main, serif", ".mathnormal": "KaTeX_Math", "#jax": "MathJax_Main" });
+  });
+});
+
+test("a stylesheet of a font service does not count as one that looks at what surrounds a change", () => using(
+  `<!doctype html><style>body{font-family:Georgia}</style><p>Text</p>`, { before: (page) => page.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "@font-face{font-family:Site;src:local(Arial)}" })) }, async (page) => {
+    assert.deepEqual(await page.evaluate(async () => {
+      const link = Object.assign(document.createElement("link"), { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=Site" });
+      await new Promise((resolve) => { link.onload = resolve; document.head.append(link); });
+      let readable = true;
+      try { void link.sheet.cssRules; } catch { readable = false; }
+      const { relational, focusWithin } = LexendRules.survey([...document.styleSheets]);
+      return { readable, relational, focusWithin };
+    }), { readable: false, relational: false, focusWithin: false });
+    await lexend(page, "p");
+  }));
+
+test("a stylesheet that gets many texts at once is read once", () => using(
+  `<!doctype html><style id="site">body{font-family:Arial}</style><p>Text</p>`, {}, async (page) => {
+    const [reads, family] = await page.evaluate(async () => {
+      const style = document.querySelector("#site"), { get } = Object.getOwnPropertyDescriptor(CSSStyleRule.prototype, "style");
+      let reads = 0;
+      for (let index = 0; index < 100; index++) style.append(`${index ? `.c${index}` : "p"}{font-family:Georgia}`);
+      Object.defineProperty(CSSStyleRule.prototype, "style", { configurable: true, get() { reads++; return get.call(this); } });
+      await new Promise((done) => setTimeout(done, 100));
+      return [reads, __family("p")];
+    });
+    assert.ok(reads < 1000, `${reads} rules were read`);
+    assert.match(family, /^"Lexend for the Web", Georgia/);
+  }));
+
 test("rules that a script adds to a group one by one do not make it read the others each time", () => using(
   `<!doctype html><style>body{font-family:Arial}</style><style>@media{}</style><p>Text</p>`, {}, async (page) => {
     const [reads, family] = await page.evaluate(async () => {

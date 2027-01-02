@@ -610,7 +610,9 @@
     text.remove();
   };
   const codeSelector = "pre,code,kbd,samp";
-  const ignoredSelector = semanticSelector.split(",").filter((name) => !["math", ...codeSelector.split(",")].includes(name)).join();
+  // KaTeX and MathJax name their fonts, but a reset like `span{font:inherit}`
+  // would bring Lexend back into the parts of a formula.
+  const ignoredSelector = [...semanticSelector.split(",").filter((name) => !["math", ...codeSelector.split(",")].includes(name)), ".katex", ".MathJax", ".MathJax_CHTML"].join();
   // Some scripts put their rules into the first or last stylesheet of a page,
   // which can be ours. They stay when it goes.
   const removeSheet = ({ style, own }) => {
@@ -946,7 +948,7 @@
   };
   const receiveRules = (records) => {
     guarded(() => {
-      const styled = new Set();
+      const styled = new Set(), sheets = new Set();
       let removed = false;
       for (const { type, target, addedNodes, removedNodes, attributeName, oldValue } of records) {
         if (type === "attributes") {
@@ -969,7 +971,11 @@
         if (!rootSheets.has(root)) continue;
         // A component that renders again takes our stylesheet out with the rest.
         for (const node of removedNodes) if (node.id === STYLE_IDS[FAMILY] && rootSheets.has(target) && target.isConnected && !rootSheets.get(target)[FAMILY]?.style.isConnected) installBoundaries(target);
-        if (target.localName === "style") { convertSheet(root, target.sheet, true); continue; }
+        if (target.localName === "style") {
+          // Some pages add one text after another to it.
+          if (!sheets.has(target)) { sheets.add(target); convertSheet(root, target.sheet, true); }
+          continue;
+        }
         for (const node of addedNodes) if (node.nodeType === 1 && node.isConnected) { needBoundaries(node, root); convertPart(node); }
         if (addedNodes.length && target.childElementCount >= 5) protectCounters(counters(target, true));
       }

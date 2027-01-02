@@ -21,7 +21,7 @@
   const firefox = CSS.supports("-moz-appearance", "none");
 
   const iconFont = /icomoon|glyph|pictogram|icon|symbol|awesome|dingbat|wingding|musescore|mscore|creative[\s-]*commons|fontello|entypo|octicon|ionicon|woocommerce|^star$|^cc$/i;
-  const codeFont = /monospace|mjx|mono(?![a-z])|menlo|monaco|consolas|courier|iosevka|fira[\s_-]*code|source[\s_-]*code/i;
+  const codeFont = /monospace|mjx|mathjax|katex|mono(?![a-z])|menlo|monaco|consolas|courier|iosevka|fira[\s_-]*code|source[\s_-]*code/i;
 
   // ---- Font lists --------------------------------------------------------
 
@@ -204,6 +204,8 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       else visit([rules[index]]);
     }
   };
+  // Font services only declare fonts, and classes for their icon fonts.
+  const fromFontService = (sheet) => /^https:\/\/fonts\.(?:googleapis\.com|bunny\.net)\//.test(sheet.href ?? "");
   const isOurs = (sheet) => Boolean(sheet.ownerNode?.id?.startsWith("lexend-the-web-"));
   // Stylesheets that scripts add rules to, which their text says nothing of.
   const scripted = new WeakSet();
@@ -331,8 +333,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       catch (error) {
         // Firefox: a script still fills it, and says when that is done.
         if (error.name === "InvalidAccessError") return false;
-        // Font services only declare fonts, and classes for their icon fonts.
-        if (!/^https:\/\/fonts\.(?:googleapis\.com|bunny\.net)\//.test(sheet.href ?? "")) stop("unreadable stylesheet");
+        if (!fromFontService(sheet)) stop("unreadable stylesheet");
         return false;
       }
       if (!again && lengths.get(sheet) === rules.length) return false;
@@ -488,7 +489,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       // An imported stylesheet can still be on its way.
       if (!imports) related[selector].set(sheet, { length: rules.length, answer });
       return answer;
-    } catch { return true; }
+    } catch { return !fromFontService(sheet); }
   });
 
   const survey = (sheets) => ({
