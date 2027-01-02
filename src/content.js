@@ -697,7 +697,6 @@
   const allSheets = () => [...new Set([...allRoots()].flatMap((root) => [...sheetsOf(root)]))];
   const sheetsConverted = () => {
     rules.resolveVariables(allSheets);
-    rules.showChanges();
     // What a stylesheet says can decide what an inline font means.
     if (rules.revision() !== inlineRevision) {
       inlineRevision = rules.revision();

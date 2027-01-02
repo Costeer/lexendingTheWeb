@@ -15,7 +15,7 @@
   // without a script looking at them. Headings, code, icons and editors only
   // have to empty the two inherited variables, and what would have inherited
   // the page's font takes it from `--lexend-own`.
-  const ON = "--lexend-on", GLYPHS = "--lexend-glyphs", OWN = "--lexend-own", SAID = "--lexend-said", PLAIN = "--lexend-plain", UA = "--lexend-ua", OFF = "--lexend-off", ICON = "--lexend-icon", GENERATED = "--lexend-generated", EDITED = "--lexend-edited", SHOWN = "--lexend-shown";
+  const ON = "--lexend-on", GLYPHS = "--lexend-glyphs", OWN = "--lexend-own", SAID = "--lexend-said", PLAIN = "--lexend-plain", UA = "--lexend-ua", OFF = "--lexend-off", ICON = "--lexend-icon", GENERATED = "--lexend-generated", EDITED = "--lexend-edited", SHOWN = "--lexend-shown", SLOTTED = "--lexend-slotted";
   const LEXEND = '"Lexend for the Web"', SYMBOLS = '"Lexend Nerd Symbols"';
   const NATIVE = "data-lexend-native";
   const firefox = CSS.supports("-moz-appearance", "none");
@@ -116,10 +116,11 @@
   const staticCss = ({ headings, text, control, extra, selectors: { code, ignored, editors } }) => {
     const off = `${ON}:;${GLYPHS}:;${PLAIN}:`, lexend = (family) => `var(${ON},) ${family} var(${GLYPHS},)`;
     return `@layer lexend{html{${ON}:${LEXEND},;${GLYPHS}:,${SYMBOLS};font-family:${lexend(text)}}body{${PLAIN}:0}
-${controls}{${OWN}:${control};font-family:${lexend(control)}}
+${controls}{${OWN}:${control};font-family:var(${SLOTTED},${lexend(control)})}
 ${code}{${off};${OWN}:monospace}
 math{${off};${OWN}:math}textarea{${OWN}:monospace}
 ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-family:var(${OWN},${text}) var(${EDITED},)}svg[font-family]{font-family:revert-layer}svg>*{${PLAIN}:0}svg :is(${headings ? `${headings},` : ""}${ignored}){font-family:revert-layer;${PLAIN}:0}${extra.edited ? `:is(${editors})>*{${EDITED}:0}` : ""}}
+@property ${SLOTTED}{syntax:"*";inherits:false}
 ${extra.pseudo ? `@property ${GENERATED}{syntax:"*";inherits:false}${extra.pseudo.split(",").map((name) => `${name}{${GENERATED}: }`).join("")}` : ""}
 ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own{syntax:"*";inherits:false}@layer lexend{${controls}{${UA}:${lexend(control)};${UA}-own:${control}}${code},textarea{${UA}:monospace;${UA}-own:monospace}math{${UA}:math;${UA}-own:math}}` : ""}`;
   };
@@ -269,8 +270,15 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
     // styles it had before a change. Another one after it has worked out all
     // styles reaches every component.
     const changed = new Map();
-    const noteChange = ({ parentStyleSheet: sheet }, style) => { if (firefox && sheet && !sheet.ownerNode && !sheet.parentStyleSheet) changed.set(sheet, style); };
+    let showing = false;
+    const noteChange = ({ parentStyleSheet: sheet }, style) => {
+      if (!firefox || !sheet || sheet.ownerNode || sheet.parentStyleSheet) return;
+      changed.set(sheet, style);
+      // Once for all components that were added together.
+      if (!showing) { showing = true; queueMicrotask(showChanges); }
+    };
     const showChanges = () => {
+      showing = false;
       if (!changed.size || !document.documentElement) return;
       getComputedStyle(document.documentElement).color;
       for (const style of changed.values()) { style.setProperty(SHOWN, "0"); style.removeProperty(SHOWN); }
@@ -291,6 +299,8 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       important ||= priority === "important";
       noteLayer(rule);
       if (both) declarations[0][1] = declarations[0][1].replace(/var\(--lexend-(?:on|glyphs|icon--[^,]+),\)/g, `var(${GENERATED},$&)`);
+      // Our rule for controls is outside the component, and would win.
+      if (selector.includes("::slotted")) declarations.push([SLOTTED, declarations[0][1]]);
       for (const [name, value] of declarations) style.setProperty(name, value, priority);
       noteChange(rule, style);
       // Firefox ignores this for what stands directly in a nested at-rule.
@@ -304,7 +314,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       if (!family) {
         if (hidesFont(style)) { if (!split(selectorOf(rule)).every((item) => pseudoElement.test(item))) stop("font shorthand"); }
         // A script took the font out again.
-        else if (converted.delete(rule)) for (const name of [OWN, SAID]) style.removeProperty(name);
+        else if (converted.delete(rule)) { noteChange(rule, style); for (const name of [OWN, SAID, SLOTTED]) style.removeProperty(name); }
         return;
       }
       if (converted.get(rule)?.applied === family) return;
@@ -450,6 +460,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
           if (!converted.delete(rule)) return;
           style.removeProperty(OWN);
           style.removeProperty(SAID);
+          style.removeProperty(SLOTTED);
           // The page may have set another font or priority since.
           if (style.fontFamily === before.applied) style.setProperty("font-family", before.family, priorityOf(style));
         });

@@ -635,6 +635,16 @@ test("a font rule that others move at once, and a stylesheet that a component to
     assert.deepEqual(errors, []);
   }));
 
+test("controls in a slot keep the font their component gives them", () => using(
+  `<!doctype html><style>body{font-family:Georgia}</style><div><template shadowrootmode="open"><style>::slotted(button){font-family:"Material Icons"}::slotted(input){font:inherit}</style><slot></slot></template><button>close</button><input><select></select></div>`, {}, async (page) => {
+    assert.match(await page.evaluate(() => __family("button")), /^"Material Icons"/);
+    assert.match(await page.evaluate(() => __family("input")), /^"Lexend for the Web", Georgia/);
+    assert.match(await page.evaluate(() => __family("select")), /^"Lexend for the Web", (?!Georgia)/);
+    await page.evaluate(() => __update({ enabled: false }));
+    await page.waitForFunction(() => !document.querySelector("#lexend-the-web-styles"));
+    assert.equal(await page.evaluate(() => document.querySelector("div").shadowRoot.styleSheets[0].cssRules[0].cssText), '::slotted(button) { font-family: "Material Icons"; }');
+  }));
+
 test("a stylesheet that changes while no component uses it is converted when one takes it again", () => using(
   `<!doctype html><style>body{font-family:Arial}</style><main></main>`, {}, async (page) => {
     assert.deepEqual(await page.evaluate(async () => {
