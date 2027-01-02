@@ -326,8 +326,9 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
     // none with a font in it. Ours can be the first or last stylesheet of a
     // page, which is where some scripts put theirs.
     const convertInserted = (sheet, index) => {
-      const rules = sheet.cssRules;
-      if (!rules[index] || !isOurs(sheet) && !lengths.has(sheet)) return convertSheet(sheet, true);
+      let rules;
+      try { rules = sheet.cssRules; } catch { /* convertSheet knows why. */ }
+      if (!rules?.[index] || !isOurs(sheet) && !lengths.has(sheet)) return convertSheet(sheet, true);
       convertRules([rules[index]]);
       lengths.set(sheet, rules.length);
       unscanned.push(rules[index]);

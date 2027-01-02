@@ -595,6 +595,12 @@ test("a stylesheet that a component in an editor shares is read where it changed
       sheet.replaceSync("p{font-family:Verdana}");
       await wait();
       seen.push(__family("p", shown), __family("p", editor));
+      // Nobody else uses this one, so it stays as the page wrote it.
+      const own = new CSSStyleSheet();
+      editor.adoptedStyleSheets = [own];
+      own.replaceSync("p{font-family:Georgia}");
+      await wait();
+      seen.push(own.cssRules[0].style.fontFamily);
       // Other documents have such a list as well.
       document.implementation.createHTMLDocument("").adoptedStyleSheets = [];
       return [read, ...seen];
@@ -602,7 +608,7 @@ test("a stylesheet that a component in an editor shares is read where it changed
     assert.equal(read, 0);
     assert.match(families[0], /^"Lexend for the Web", Tahoma/);
     assert.match(families[1], /^"Lexend for the Web", Verdana/);
-    assert.equal(families[2], "Verdana");
+    assert.deepEqual(families.slice(2), ["Verdana", "Georgia"]);
   }));
 
 test("a stylesheet that changes while no component uses it is converted when one takes it again", () => using(

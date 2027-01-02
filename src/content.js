@@ -674,16 +674,21 @@
   };
   // Adopted stylesheets that cannot have changed since they were read.
   let current = new WeakSet();
+  // Firefox only shows a change of such a stylesheet where it has not yet, or
+  // everywhere it has. So everything has to be shown before we change one.
+  const firefox = CSS.supports("-moz-appearance", "none");
+  const showAll = () => { if (firefox) getComputedStyle(document.documentElement).color; };
   // Converts what is new in the stylesheets of these roots.
   const convertSheets = (roots = allRoots()) => {
     const read = new Set();
-    let found = false;
+    let found = false, shown = false;
     for (const root of roots) for (const sheet of sheetsOf(root)) {
       // Any number of components can share an adopted stylesheet.
       if (!read.has(sheet)) {
-        const adopted = !sheet.ownerNode;
-        found = rules.convertSheet(sheet, adopted && !current.has(sheet)) || found;
-        if (adopted) current.add(sheet);
+        const unread = !sheet.ownerNode && !current.has(sheet);
+        if (unread && !shown) { shown = true; showAll(); }
+        found = rules.convertSheet(sheet, unread) || found;
+        if (unread) current.add(sheet);
         read.add(sheet);
       }
       noteSheet(root, sheet);
@@ -1804,6 +1809,9 @@
     const ruleAdded = (event) => {
       if (event.detail === "component") components = true;
       const owner = event.composedPath()[0], known = owner === document || owner instanceof ShadowRoot;
+      const [, place, index] = String(event.detail).split(" ");
+      // Components in an editor keep their stylesheets as they are.
+      if (rules && place && owner instanceof ShadowRoot && !rootSheets.has(owner) && editorOwned(owner.host)) { current.delete(owner.adoptedStyleSheets[place]); return; }
       if (known) event.preventDefault();
       if (owner?.sheet) globalThis.LexendRules.noteScripted(owner.sheet);
       if (!rules || event.detail === "component") return;
@@ -1812,8 +1820,9 @@
         if (known && event.detail === "adopted") { if (rootSheets.has(owner)) convertSheets([owner]); return; }
         if (known) {
           // Any number of components can share it, so it says which one to read.
-          const sheet = owner.adoptedStyleSheets[event.detail.split(" ")[1]], layered = rules.layered(sheet);
-          if (!rules.convertSheet(sheet, true)) return;
+          const sheet = owner.adoptedStyleSheets[place], layered = rules.layered(sheet);
+          showAll();
+          if (!(current.has(sheet) ? rules.convertInserted(sheet, index) : rules.convertSheet(sheet, true))) return;
           current.add(sheet);
           if (!layered && rules.layered(sheet)) convertSheets();
           else if (rootSheets.has(owner)) noteSheet(owner, sheet);
