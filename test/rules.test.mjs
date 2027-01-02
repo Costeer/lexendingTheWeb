@@ -274,9 +274,9 @@ test("a page that keeps undoing our marks stays alive", () => using(
   }));
 
 test("text a site generates keeps its font beside converted elements", () => using(
-  `<!doctype html><style>body{font:16px Arial}.a,.a::before{font-family:Georgia}select,::picker(select){font-family:Arial}.a::before{content:"x"}.b::before{content:"y";font-family:Verdana}</style>
-   <p class="a">A</p><p class="b">B</p>`, {}, async (page) => {
-    await lexend(page, ".a", ".b");
+  `<!doctype html><style>body{font:16px Arial}.a,.a::before{font-family:Georgia}select,::picker(select){font-family:Arial}.a::before{content:"x"}.b::before{content:"y";font-family:Verdana}details::details-content{font-family:Tahoma}</style>
+   <p class="a">A</p><p class="b">B</p><details open><summary>C</summary><p class="c">C</p></details>`, {}, async (page) => {
+    await lexend(page, ".a", ".b", ".c");
     assert.equal(await page.evaluate(() => __family(".a", document, "::before")), "Georgia");
     assert.equal(await page.evaluate(() => __family(".b", document, "::before")), "Verdana");
   }));

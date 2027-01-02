@@ -230,7 +230,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
 
   // ---- Converting stylesheets --------------------------------------------
 
-  const pseudoElement = /::(?!slotted|part)[\w-]+|:(?:before|after|first-line|first-letter)\b/i;
+  const pseudoElement = /::(?!slotted|part|picker\(|details-content)[\w-]+|:(?:before|after|first-line|first-letter)\b/i;
   const selectorOf = (rule) => {
     for (let current = rule; current; current = current.parentRule) if (current.selectorText) return current.selectorText;
     return "";
