@@ -110,7 +110,7 @@
     else if (sheet) changed(sheet, index);
   };
   patch(CSSStyleSheet.prototype, "insertRule", (sheet, [text], index) => { if (apply(test, fonts, [text])) inserted(sheet, index); });
-  patch(CSSStyleSheet.prototype, "addRule", (sheet, [selector, text, index]) => { if (apply(test, fonts, [`${selector}{${text}}`])) inserted(sheet, index ?? sheet.cssRules.length - 1); });
+  patch(CSSStyleSheet.prototype, "addRule", (sheet, [selector, text, index]) => { if (apply(test, fonts, [`${selector}{${text}}`])) inserted(sheet, index ?? apply(rulesOf, sheet, []).length - 1); });
   for (const prototype of [CSSGroupingRule.prototype, CSSStyleRule.prototype]) {
     patch(prototype, "insertRule", (rule, [text]) => { if (apply(test, fonts, [text])) inserted(apply(sheetOf, rule, []), null); });
   }

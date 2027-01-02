@@ -15,9 +15,10 @@
   // without a script looking at them. Headings, code, icons and editors only
   // have to empty the two inherited variables, and what would have inherited
   // the page's font takes it from `--lexend-own`.
-  const ON = "--lexend-on", GLYPHS = "--lexend-glyphs", OWN = "--lexend-own", SAID = "--lexend-said", PLAIN = "--lexend-plain", UA = "--lexend-ua", OFF = "--lexend-off", ICON = "--lexend-icon", GENERATED = "--lexend-generated", EDITED = "--lexend-edited";
+  const ON = "--lexend-on", GLYPHS = "--lexend-glyphs", OWN = "--lexend-own", SAID = "--lexend-said", PLAIN = "--lexend-plain", UA = "--lexend-ua", OFF = "--lexend-off", ICON = "--lexend-icon", GENERATED = "--lexend-generated", EDITED = "--lexend-edited", SHOWN = "--lexend-shown";
   const LEXEND = '"Lexend for the Web"', SYMBOLS = '"Lexend Nerd Symbols"';
   const NATIVE = "data-lexend-native";
+  const firefox = CSS.supports("-moz-appearance", "none");
 
   const iconFont = /icomoon|glyph|pictogram|icon|symbol|awesome|dingbat|wingding|musescore|mscore|creative[\s-]*commons|fontello|entypo|octicon|ionicon|woocommerce|^star$|^cc$/i;
   const codeFont = /monospace|mjx|mono(?![a-z])|menlo|monaco|consolas|courier|iosevka|fira[\s_-]*code|source[\s_-]*code/i;
@@ -264,6 +265,17 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
         return;
       }
     };
+    // Firefox can leave a component that shares an adopted stylesheet with the
+    // styles it had before a change. Another one after it has worked out all
+    // styles reaches every component.
+    const changed = new Map();
+    const noteChange = ({ parentStyleSheet: sheet }, style) => { if (firefox && sheet && !sheet.ownerNode && !sheet.parentStyleSheet) changed.set(sheet, style); };
+    const showChanges = () => {
+      if (!changed.size || !document.documentElement) return;
+      getComputedStyle(document.documentElement).color;
+      for (const style of changed.values()) { style.setProperty(SHOWN, "0"); style.removeProperty(SHOWN); }
+      changed.clear();
+    };
     const convertRule = (rule, style, family) => {
       const selector = selectorOf(rule);
       let both = false;
@@ -280,6 +292,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       noteLayer(rule);
       if (both) declarations[0][1] = declarations[0][1].replace(/var\(--lexend-(?:on|glyphs|icon--[^,]+),\)/g, `var(${GENERATED},$&)`);
       for (const [name, value] of declarations) style.setProperty(name, value, priority);
+      noteChange(rule, style);
       // Firefox ignores this for what stands directly in a nested at-rule.
       if (style.fontFamily === family && declarations[0][1] !== family) stop("nested declarations");
       converted.set(rule, { family, applied: style.fontFamily });
@@ -407,6 +420,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
         for (const [companion, said] of companionsFor(name, value)) if (known[companion] !== said + priority) {
           known[companion] = said + priority;
           style.setProperty(companion, said, priority);
+          noteChange(rule, style);
         }
       }
     };
@@ -430,6 +444,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
         lengths.delete(sheet);
         everyRule(sheet.cssRules, (rule) => {
           const before = converted.get(rule), style = rule.style;
+          if (before || companions.has(rule)) noteChange(rule, style);
           for (const name of Object.keys(companions.get(rule) ?? {})) style.removeProperty(name);
           companions.delete(rule);
           if (!converted.delete(rule)) return;
@@ -440,7 +455,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
         });
       } catch { /* Unreadable, so never converted. */ }
     };
-    return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, declare, names, edit: () => { edited = true; }, imports: (sheet) => importing.has(sheet), layered: (sheet) => layers.has(sheet), generates: () => generated.size > 0, constructed: () => constructed.map((sheet) => sheet.deref()).filter(Boolean), unsettled: () => grew || unweighed, revision: () => [names.size, mixed, iconic, important].join(),
+    return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, showChanges, declare, names, edit: () => { edited = true; }, imports: (sheet) => importing.has(sheet), layered: (sheet) => layers.has(sheet), generates: () => generated.size > 0, constructed: () => constructed.map((sheet) => sheet.deref()).filter(Boolean), unsettled: () => grew || unweighed, revision: () => [names.size, mixed, iconic, important].join(),
       important: () => important, extra: () => ({ pseudo: [...generated].join(), reverts, edited }) });
   };
 

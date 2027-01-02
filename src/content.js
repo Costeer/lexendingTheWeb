@@ -674,19 +674,14 @@
   };
   // Adopted stylesheets that cannot have changed since they were read.
   let current = new WeakSet();
-  // Firefox only shows a change of such a stylesheet where it has not yet, or
-  // everywhere it has. So everything has to be shown before we change one.
-  const firefox = CSS.supports("-moz-appearance", "none");
-  const showAll = () => { if (firefox && document.documentElement) getComputedStyle(document.documentElement).color; };
   // Converts what is new in the stylesheets of these roots.
   const convertSheets = (roots = allRoots()) => {
     const read = new Set();
-    let found = false, shown = false;
+    let found = false;
     for (const root of roots) for (const sheet of sheetsOf(root)) {
       // Any number of components can share an adopted stylesheet.
       if (!read.has(sheet)) {
         const unread = !sheet.ownerNode && !current.has(sheet);
-        if (unread && !shown) { shown = true; showAll(); }
         if (rules.convertSheet(sheet, unread)) { found = true; if (unread) current.add(sheet); }
         read.add(sheet);
       }
@@ -702,6 +697,7 @@
   const allSheets = () => [...new Set([...allRoots()].flatMap((root) => [...sheetsOf(root)]))];
   const sheetsConverted = () => {
     rules.resolveVariables(allSheets);
+    rules.showChanges();
     // What a stylesheet says can decide what an inline font means.
     if (rules.revision() !== inlineRevision) {
       inlineRevision = rules.revision();
@@ -938,6 +934,7 @@
     looking = null;
     if (!rules) return;
     rules.restore([...allSheets(), ...rules.constructed()]);
+    rules.showChanges();
     rules = null;
     current = new WeakSet();
     installedExtra = noExtra;
@@ -1821,7 +1818,6 @@
         if (known) {
           // Any number of components can share it, so it says which one to read.
           const sheet = owner.adoptedStyleSheets[place], layered = rules.layered(sheet);
-          showAll();
           if (!(current.has(sheet) ? rules.convertInserted(sheet, index) : rules.convertSheet(sheet, true))) return;
           current.add(sheet);
           if (!layered && rules.layered(sheet)) convertSheets();
