@@ -25,17 +25,55 @@
   };
   const getter = (prototype, name) => Object.getOwnPropertyDescriptor(prototype, name)?.get;
   const ownerOf = getter(StyleSheet.prototype, "ownerNode"), sheetOf = getter(CSSRule.prototype, "parentStyleSheet");
-  // A sheet without an element can be used by any number of trees. Where only
-  // one tree got others, only that one has to be looked at.
-  const { has: hasSheet, add: addSheet, delete: deleteSheet } = WeakSet.prototype, used = new WeakSet();
-  let changedIn = null, edited = false;
-  const adopted = (root) => {
-    if (changedIn) { if (changedIn !== root) changedIn = document; return; }
-    changedIn = root;
-    enqueue(() => { const target = changedIn, detail = edited ? "edited" : "adopted"; changedIn = null; edited = false; announce(target, detail); });
+  const adoptedOf = [getter(Document.prototype, "adoptedStyleSheets"), getter(ShadowRoot.prototype, "adoptedStyleSheets")];
+  // Any number of trees can use a sheet without an element. Reading it in one
+  // of them is enough. Where none is in the page, it is read when one comes.
+  const { has: hasSheet, add: addSheet, delete: deleteSheet } = WeakSet.prototype, { get: lookUp, set: store } = WeakMap.prototype;
+  const { add, forEach } = Set.prototype, Reference = WeakRef, { deref } = WeakRef.prototype, users = new WeakMap();
+  const uses = (root, sheet) => {
+    if (!root || !apply(connected, root, [])) return false;
+    const sheets = apply(adoptedOf[root === document ? 0 : 1], root, []);
+    for (let i = 0; i < sheets.length; i++) if (sheets[i] === sheet) return true;
+    return false;
   };
-  const adopts = (root, sheets) => { for (let i = 0; i < sheets.length; i++) apply(addSheet, used, [sheets[i]]); adopted(root); };
-  const changed = (sheet) => { if (apply(hasSheet, used, [sheet])) { edited = true; adopted(document); } };
+  const userOf = (sheet) => {
+    const { references } = apply(lookUp, users, [sheet]);
+    for (let i = references.length - 1; i >= 0; i--) {
+      const reference = references[i], root = apply(deref, reference, []), last = references.length - 1;
+      if (root && !uses(root, sheet)) continue;
+      references[i] = references[last];
+      if (root) { references[last] = reference; return root; }
+      references.length = last;
+    }
+    return null;
+  };
+  let adopting = new Set(), edits = new Set(), told = true;
+  const tell = () => {
+    if (!told) return;
+    told = false;
+    enqueue(() => {
+      const roots = adopting, sheets = edits, edited = new Set();
+      adopting = new Set(); edits = new Set(); told = true;
+      let unused = false;
+      apply(forEach, sheets, [(sheet) => { const root = userOf(sheet); if (root) apply(add, edited, [root]); else unused = true; }]);
+      if (unused) announce(document, "unused");
+      apply(forEach, roots, [(root) => announce(root, "adopted")]);
+      apply(forEach, edited, [(root) => announce(root, "edited")]);
+    });
+  };
+  const adopts = (root, sheets) => {
+    if (root !== document && apply(rootMode, root, []) !== "open") return;
+    for (let i = 0; i < sheets.length; i++) {
+      let user = apply(lookUp, users, [sheets[i]]);
+      if (!user) apply(store, users, [sheets[i], user = { roots: new WeakSet(), references: [] }]);
+      if (apply(hasSheet, user.roots, [root])) continue;
+      apply(addSheet, user.roots, [root]);
+      user.references[user.references.length] = new Reference(root);
+    }
+    apply(add, adopting, [root]);
+    tell();
+  };
+  const changed = (sheet) => { if (apply(lookUp, users, [sheet])) { apply(add, edits, [sheet]); tell(); } };
   // What a script does with something it was given shows when it is done.
   let waiting = [];
   const later = (look) => {
@@ -68,9 +106,14 @@
     const descriptor = Object.getOwnPropertyDescriptor(prototype, "adoptedStyleSheets");
     if (typeof descriptor?.set !== "function") continue;
     Object.defineProperty(prototype, "adoptedStyleSheets", { ...descriptor, get() {
-      const sheets = apply(descriptor.get, this, []), length = sheets.length;
+      const sheets = apply(descriptor.get, this, []), before = [];
+      for (let i = 0; i < sheets.length; i++) before[i] = sheets[i];
       // Most libraries push to the list, which passes no setter.
-      later(() => { if (sheets.length !== length) adopts(this, sheets); });
+      later(() => {
+        let same = sheets.length === before.length;
+        for (let i = 0; same && i < before.length; i++) same = sheets[i] === before[i];
+        if (!same) adopts(this, sheets);
+      });
       return sheets;
     }, set(value) {
       apply(descriptor.set, this, [value]);

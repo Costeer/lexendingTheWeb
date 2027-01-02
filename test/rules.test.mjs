@@ -542,6 +542,76 @@ test("one more component does not look at all others again", () => using(
     assert.match(family, /^"Lexend for the Web", Georgia/);
   }));
 
+test("several new components and a changed stylesheet do not make it look at all others", () => using(
+  `<!doctype html><style>body{font-family:Arial}</style><main></main>`, {}, async (page) => {
+    const [reads, families] = await page.evaluate(async () => {
+      const wait = () => new Promise((resolve) => setTimeout(resolve, 100)), main = document.querySelector("main");
+      const sheetWith = (family) => { const sheet = new CSSStyleSheet(); sheet.replaceSync(`p{font-family:${family}}`); return sheet; };
+      const add = (sheet = new CSSStyleSheet()) => {
+        const root = main.appendChild(document.createElement("div")).attachShadow({ mode: "open" });
+        root.adoptedStyleSheets = [sheet];
+        root.innerHTML = "<p>Text</p>";
+        return root;
+      };
+      const all = Array.from({ length: 200 }, () => add(sheetWith("Georgia"))), shared = sheetWith("Georgia"), first = add(shared);
+      add(shared);
+      await wait();
+      const { get } = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, "cssRules"), reads = [], families = [];
+      let read = 0;
+      Object.defineProperty(CSSStyleSheet.prototype, "cssRules", { configurable: true, get() { read++; return get.call(this); } });
+      const check = async (...roots) => { await wait(); reads.push(read); read = 0; for (const root of roots) families.push(__family("p", root)); };
+      await check(...[1, 2, 3].map(() => { const root = add(); root.adoptedStyleSheets[0].replaceSync("p{font-family:Tahoma}"); return root; }));
+      shared.replaceSync("p{font-family:Tahoma}");
+      all[5].adoptedStyleSheets[0].replaceSync("p{font-family:Tahoma}");
+      await check(first, all[5]);
+      return [reads, families];
+    });
+    for (const read of reads) assert.ok(read < 40, `stylesheets were read ${reads} times`);
+    for (const family of families) assert.match(family, /^"Lexend for the Web", Tahoma/);
+  }));
+
+test("a stylesheet that changes while no component uses it is converted when one takes it again", () => using(
+  `<!doctype html><style>body{font-family:Arial}</style><main></main>`, {}, async (page) => {
+    assert.deepEqual(await page.evaluate(async () => {
+      const wait = () => new Promise((resolve) => setTimeout(resolve, 100)), sheet = new CSSStyleSheet(), other = new CSSStyleSheet(), seen = [];
+      sheet.replaceSync("p{font-family:Georgia}");
+      other.replaceSync("p{font-family:Verdana}");
+      const add = () => { const root = document.querySelector("main").appendChild(document.createElement("div")).attachShadow({ mode: "open" }); root.innerHTML = "<p>Text</p>"; return root; };
+      const look = async (root) => { await wait(); seen.push(/^"Lexend for the Web", (\w+)/.exec(__family("p", root))?.[1]); };
+      const first = add(), second = add();
+      first.adoptedStyleSheets = [sheet];
+      await look(first);
+      first.adoptedStyleSheets = [];
+      await wait();
+      sheet.replaceSync("p{font-family:Tahoma}");
+      await wait();
+      second.adoptedStyleSheets = [sheet];
+      await look(second);
+      const { host } = second, parent = host.parentNode;
+      host.remove();
+      await wait();
+      sheet.replaceSync("p{font-family:Cambria}");
+      await wait();
+      parent.append(host);
+      await look(second);
+      first.adoptedStyleSheets = [other];
+      await look(first);
+      first.adoptedStyleSheets[0] = sheet;
+      await look(first);
+      return seen;
+    }), ["Georgia", "Tahoma", "Cambria", "Verdana", "Cambria"]);
+  }));
+
+test("a part of a component that gets an ignore mark later keeps its font", () => using(
+  `<!doctype html><style>body{font-family:Arial}</style><div id="host"><template shadowrootmode="open"><p>Text</p></template></div>`, {}, async (page) => {
+    assert.doesNotMatch(await page.evaluate(async () => {
+      const root = document.getElementById("host").shadowRoot;
+      root.querySelector("p").setAttribute("data-lexend-ignore", "");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return __family("p", root);
+    }), /Lexend/);
+  }));
+
 test("a component that attaches itself is read once", () => using(
   `<!doctype html><main></main>`, {}, async (page) => {
     const [searches, family] = await page.evaluate(async () => {
@@ -670,6 +740,14 @@ test("text that streams into ordinary flow is not measured in the page's own fon
     });
     await settled(page);
     assert.equal(await page.evaluate(() => __measured), 0);
+  }));
+
+test("text in a component that needs none of our stylesheet is repaired", () => repairing(
+  `<!doctype html><style>body{font:16px/20px Arial}</style><div id="host"><template shadowrootmode="open"><style>p{margin:0}section{width:176px;height:20px;max-height:20px;overflow:hidden}</style>${"<section><p>Readable label with text</p></section>".repeat(120)}</template></div>`, async (page) => {
+    assert.ok(await page.evaluate(() => {
+      const section = document.getElementById("host").shadowRoot.querySelector("section");
+      return section.firstChild.getBoundingClientRect().bottom <= section.getBoundingClientRect().bottom + 2;
+    }));
   }));
 
 test("text that streams into a box it no longer fits is repaired", () => repairing(

@@ -650,7 +650,7 @@
       left.remove();
       for (const element of root.querySelectorAll(`[${FAMILY}]`)) element.removeAttribute(FAMILY);
     }
-    if (root !== document && !previous && part && !needsBoundaries(root, part)) return;
+    if (root !== document && part && !previous?.style.isConnected && !previous?.rules.size && !needsBoundaries(root, part)) { delete rootSheets.get(root)[FAMILY]; return; }
     const style = document.createElement("style");
     style.id = id;
     style.textContent = globalThis.LexendRules.staticCss({ ...boundaries(), ...defaults, extra: rules.extra() });
@@ -672,13 +672,19 @@
     const adopted = root.adoptedStyleSheets;
     return adopted?.length ? [...root.styleSheets, ...adopted] : root.styleSheets;
   };
+  // Adopted stylesheets that cannot have changed since they were read.
+  let current = new WeakSet();
   // Converts what is new in the stylesheets of these roots.
   const convertSheets = (roots = allRoots(), edited = false) => {
     const read = new Set();
     let found = false;
     for (const root of roots) for (const sheet of sheetsOf(root)) {
       // Any number of components can share an adopted stylesheet.
-      if (!read.has(sheet)) found = rules.convertSheet(sheet, edited && !sheet.ownerNode) || found;
+      if (!read.has(sheet)) {
+        const adopted = !sheet.ownerNode;
+        found = rules.convertSheet(sheet, adopted && (edited || !current.has(sheet))) || found;
+        if (adopted) current.add(sheet);
+      }
       read.add(sheet);
       noteSheet(root, sheet);
     }
@@ -767,7 +773,8 @@
   // Only where we marked something does it matter which elements are editors.
   // Most pages set no fonts inline, and their classes change all the time.
   let watching = false;
-  const ruleAttributes = ["style", "face", FAMILY, "contenteditable", "role", "aria-multiline"];
+  const boundaryAttributes = ["role", "contenteditable", "aria-multiline", "data-lexend-ignore"];
+  const ruleAttributes = ["style", "face", FAMILY, ...boundaryAttributes];
   const watchRoot = (root) => observer.observe(root, { childList: true, subtree: true, ...watching && { attributeOldValue: true }, attributeFilter: watching ? [...ruleAttributes, "class"] : ruleAttributes });
   const watchEditors = () => {
     if (watching) return;
@@ -1084,7 +1091,6 @@
   let frame = null, frameTimer = null, idle = null;
   let spent = 0, spentSince = 0;
 
-  const boundaryAttributes = ["role", "contenteditable", "aria-multiline", "data-lexend-ignore"];
   const stateAttributes = ["open", "aria-expanded", "aria-selected", "aria-pressed", "aria-hidden", "data-state"];
   const observe = (root) => {
     if (observedRoots.has(root)) return;
@@ -1564,7 +1570,7 @@
     native: (callback, { branches, nested, contains }) => {
       if (rules) {
         const kept = new Map([...branches].filter((branch) => branch.hasAttribute(NATIVE)).map((branch) => [branch, branch.getAttribute(NATIVE)]));
-        for (const branch of branches) branch.setAttribute(NATIVE, "");
+        for (const branch of branches) { branch.setAttribute(NATIVE, ""); needBoundaries(branch); }
         try { callback(); }
         finally { for (const branch of branches) if (kept.has(branch)) branch.setAttribute(NATIVE, kept.get(branch)); else branch.removeAttribute(NATIVE); }
         return;
@@ -1801,7 +1807,16 @@
       if (owner?.sheet) globalThis.LexendRules.noteScripted(owner.sheet);
       if (!rules || event.detail === "component") return;
       guarded(() => {
-        if (!owner?.sheet) { convertSheets(owner instanceof ShadowRoot && rootSheets.has(owner) ? [owner] : allRoots(), event.detail === "edited"); return; }
+        if (!owner?.sheet) {
+          const edited = event.detail !== "adopted";
+          // A root that is not known yet is read when it is found.
+          if (!rootSheets.has(owner) || event.detail === "unused") { if (edited) current = new WeakSet(); return; }
+          const plain = edited ? [...owner.adoptedStyleSheets].filter((sheet) => !rules.layered(sheet)) : [];
+          convertSheets([owner], edited);
+          // Others can share a stylesheet that got its first layer.
+          if (plain.some(rules.layered)) convertSheets();
+          return;
+        }
         const root = owner.getRootNode();
         if (rootSheets.has(root) && rules.convertInserted(owner.sheet, event.detail)) { noteSheet(root, owner.sheet); sheetsConverted(); }
       });

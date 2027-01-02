@@ -111,7 +111,7 @@
   // boundaries read `--lexend-own`, which only the page's rules set on them.
   const controls = "button,input,select";
   // Everything that stylesheet has rules for, apart from generated text.
-  const staticSelector = ({ headings, selectors: { code, ignored, editors } }) => `${headings ? `${headings},` : ""}${controls},${code},math,textarea,${ignored},${editors},[${NATIVE}],svg`;
+  const staticSelector = ({ headings, selectors: { code, ignored, editors } }) => `${headings ? `${headings},` : ""}${controls},${code},math,textarea,${ignored},${editors},[${NATIVE}]`;
   const staticCss = ({ headings, text, control, extra, selectors: { code, ignored, editors } }) => {
     const off = `${ON}:;${GLYPHS}:;${PLAIN}:`, lexend = (family) => `var(${ON},) ${family} var(${GLYPHS},)`;
     return `@layer lexend{html{${ON}:${LEXEND},;${GLYPHS}:,${SYMBOLS};font-family:${lexend(text)}}body{${PLAIN}:0}
