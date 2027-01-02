@@ -37,7 +37,7 @@ const prepare = (before = () => {}) => openPage(browser, `<!doctype html><style>
     globalThis.__repairs = [];
     globalThis.LexendLayout = { create: (options) => {
       const layout = create(options);
-      return { ...layout, repair: () => { layout.repair(); __repairs.push({ at: performance.now(), length: __roots[0].querySelector("#stream").textContent.length }); } };
+      return { ...layout, isProse: () => false, repair: () => { layout.repair(); __repairs.push({ at: performance.now(), length: __roots[0].querySelector("#stream").textContent.length }); } };
     } };
   })
 });

@@ -38,8 +38,8 @@
   // Rolling counters slide strips of digits behind a window one row high. The
   // site moves a strip by whole rows, so a row that is any taller shows the
   // wrong digit, and a window that opens shows all of them.
-  const single = (element) => element.childNodes.length <= 1 && element.getElementsByTagName("*").length <= 2
-    && element.textContent.length <= 3 && element.textContent.trim().length <= 1;
+  const single = (element) => element.childNodes.length <= 1 && element.textContent.length <= 3
+    && element.textContent.trim().length <= 1 && element.getElementsByTagName("*").length <= 2;
   const strip = (element) => {
     const rows = element.children;
     if (rows.length > 100 || !single(rows[0]) || !single(rows[1]) || ![...rows].every(single)) return false;
@@ -72,7 +72,24 @@
     }
     return false;
   };
-  globalThis.LexendProtection = Object.freeze({ editorSelector, semanticSelector, editorDocument, during, rolling,
+  // Strips whose rows are exactly as high as their font makes them, together
+  // with the signs beside them. In another font they would show other digits.
+  const counterAround = (list, found) => {
+    if (!list?.parentElement || found.has(list) || !strip(list) || !windowed(list.parentElement)) return;
+    const row = [...list.children].find((row) => /\p{Nd}/u.test(row.textContent));
+    if (getComputedStyle(row).lineHeight !== "normal") return;
+    for (const part of list.parentElement.children) if (part === list || part.textContent.length <= 12 || part.childElementCount >= 5 && strip(part)) found.add(part);
+  };
+  const counters = (root, itself = false) => {
+    const found = new Set();
+    if (itself) counterAround(root, found);
+    // The browser rules out most of the page by itself.
+    else for (const fifth of root.querySelectorAll(":nth-child(5):not(:has(> :nth-child(2)))")) {
+      if (!fifth.firstChild?.nextSibling) counterAround(fifth.parentElement, found);
+    }
+    return found;
+  };
+  globalThis.LexendProtection = Object.freeze({ counters, editorSelector, semanticSelector, editorDocument, during, rolling,
     editorOwned: (element) => within(element, editorSelector),
     protected: (element) => within(element, `${semanticSelector},${editorSelector}`) });
 })();

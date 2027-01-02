@@ -1,6 +1,7 @@
 import { access, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { embeddedFontHeader } from "./embed-font.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const targets = ["chrome", "firefox"];
@@ -38,7 +39,11 @@ for (const target of targets) {
     throw new Error(`${target}: manifest and package versions differ`);
   }
 
-  if (manifest.permissions.some((permission) => permission !== "storage")) {
+  // "scripting" lets settings arrive with a page. Chrome ignores registered
+  // scripts without host access, so it gets the hosts the content scripts have.
+  const hosts = target === "chrome" ? ["http://*/*", "https://*/*"] : [];
+  if (manifest.permissions.some((permission) => !["storage", "scripting"].includes(permission))
+      || (manifest.host_permissions ?? []).join() !== hosts.join()) {
     throw new Error(`${target}: unexpected extension permission`);
   }
 
@@ -60,6 +65,9 @@ for (const target of targets) {
 }
 
 await access(join(root, "assets/fonts/LICENSE-NERD-FONTS"));
+if (!(await readFile(join(root, "src/font.js"), "utf8")).startsWith(`${await embeddedFontHeader()}\n`)) {
+  throw new Error("src/font.js does not match the font file. Run node scripts/embed-font.mjs.");
+}
 
 for (const page of ["popup", "options"]) {
   const html = await readFile(join(root, `${page}.html`), "utf8");

@@ -16,7 +16,7 @@ const LEXEND = /^"Lexend for the Web"/;
 
 test("one mark converts a page that inherits its font, and nothing is written inline", () => using(
   `<!doctype html><style>body{font:16px Arial}code{font-family:monospace}</style>
-   ${'<div class="card"><p>Text with <b>bold</b> words</p></div>'.repeat(300)}<code>const a = 1;</code><button>Go</button><input>`, {}, async (page) => {
+   ${'<div class="card"><p>Text with <b>bold</b> words</p></div>'.repeat(300)}<code>const a = 1;</code><button>Go</button><input>`, { engine: "elements" }, async (page) => {
     const result = await page.evaluate(() => ({ marks: document.querySelectorAll("[data-lexend]").length, sized: document.querySelectorAll("[data-lexend-text]").length,
       inline: document.querySelectorAll("[style]").length, text: __family("b"), code: __family("code"), button: __family("button"), input: __family("input"),
       tags: [...document.querySelectorAll("[data-lexend]")].map((element) => element.localName) }));
@@ -36,7 +36,7 @@ test("headings, code and icons keep their own font inside converted text", () =>
     const family = (selector) => page.evaluate((selector) => __family(selector), selector);
     for (const selector of ["h1", "h1 span", "div"]) assert.equal(await family(selector), "Arial", selector);
     assert.equal(await family("h2"), "Georgia");
-    assert.equal(await family(".icon"), '"Site Icons"');
+    assert.match(await family(".icon"), /^"Site Icons"(?:, "Lexend|$)/, "only what the icon font lacks comes from elsewhere");
     assert.match(await family("p.own"), /^"Lexend for the Web", Verdana/, "a layered mark outranks an author's important rule");
     assert.equal(await family("p.own code"), "Verdana", "code keeps the font it had, not the one its paragraph was given");
     await page.evaluate(() => __update({ scope: "all" }));
@@ -48,8 +48,9 @@ test("headings, code and icons keep their own font inside converted text", () =>
 
 test("changes are converted before the next frame and settled text is never measured again", () => using(
   `<!doctype html><style>body{font:16px Arial}.serif{font-family:Georgia}</style><main>${"<p>Existing text</p>".repeat(400)}</main>`,
-  { transform: instrumentContent }, async (page) => {
+  { transform: instrumentContent, engine: "elements" }, async (page) => {
     const result = await page.evaluate(async () => {
+      const conversions = __probe.conversions;
       const main = document.querySelector("main"), work = async (change) => {
         const before = __probe.inspected;
         change();
@@ -61,12 +62,12 @@ test("changes are converted before the next frame and settled text is never meas
       const words = await work(() => { document.querySelector("#plain").firstChild.data += " more"; });
       const layout = await work(() => { main.className = "wide"; main.style.width = "500px"; dispatchEvent(new Event("resize")); });
       const moved = await work(() => main.prepend(document.querySelector("#serif")));
-      return { added, fonts, words, layout, moved, conversions: __probe.conversions };
+      return { added, fonts, words, layout, moved, conversions: __probe.conversions - conversions };
     });
     assert.equal(result.added, 2);
     for (const font of result.fonts) assert.match(font, LEXEND);
     assert.deepEqual([result.words, result.layout, result.moved], [0, 0, 0]);
-    assert.equal(result.conversions, 1);
+    assert.equal(result.conversions, 0, "the page is not converted again");
   }));
 
 test("classes that change a font are found through rules, nesting and variables", () => using(
@@ -161,8 +162,8 @@ test("a streaming document is converted while it loads", async () => {
   const server = createServer(async (request, response) => {
     if (request.url !== "/") { response.writeHead(200, { "content-type": "font/woff2" }); response.end(await readFile(`.${request.url}`)); return; }
     response.writeHead(200, { "content-type": "text/html" });
-    response.write(`<!doctype html><style>body{font:16px Arial}p.own{font-family:Georgia}</style><p id="early">Early</p><p class="own" id="own">Own</p>${" ".repeat(2000)}`);
-    finish = () => response.end('<p class="own" id="late">Late</p>');
+    response.write(`<!doctype html><style>body{font:16px Arial}p.own{font-family:Georgia}</style><p id="early">Early</p><p class="own" id="own">Own</p><p id="inline" style="font-family:Menlo,monospace">Inline</p><x-part><template shadowrootmode="open"><button>a</button>${" ".repeat(2000)}`);
+    finish = () => response.end('<b>b</b></template></x-part><p class="own" id="late">Late</p>');
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const page = await browser.newPage();
@@ -171,14 +172,32 @@ test("a streaming document is converted while it loads", async () => {
       globalThis.chrome = { runtime: { getURL: (path) => `/${path}`, sendMessage: async () => {}, onMessage: { addListener() {} } },
         storage: { sync: { get: async () => ({ enabled: true, scope: "all" }) }, onChanged: { addListener() {} } } };
     });
-    for (const name of ["settings", "protection", "content"]) await page.addInitScript({ path: `src/${name}.js` });
+    for (const name of ["settings", "protection", "font", "rules", "content"]) await page.addInitScript({ path: `src/${name}.js` });
     await page.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: "commit" });
     await page.waitForFunction(() => document.readyState === "loading" && ["#early", "#own"].every((selector) => {
       const element = document.querySelector(selector);
       return element && /^"Lexend/.test(getComputedStyle(element).fontFamily);
     }), null, { timeout: 15000 });
+    await page.waitForFunction(() => document.querySelector("x-part").shadowRoot.querySelector("style"));
+    // Scripts take the first stylesheet for the page's own.
+    assert.equal(await page.evaluate(() => document.styleSheets[0].cssRules[0].selectorText), "body");
     finish();
     await page.waitForFunction(() => document.querySelector("#late") && /^"Lexend.*Georgia/.test(getComputedStyle(document.querySelector("#late")).fontFamily));
+    assert.deepEqual(await page.evaluate(() => [...document.querySelector("x-part").shadowRoot.children].map((element) => element.localName)), ["style", "button", "b"]);
+    // Some frameworks build the whole document anew while it still loads.
+    await page.reload({ waitUntil: "commit" });
+    await page.waitForFunction(() => document.querySelector("#inline[data-lexend]"), null, { timeout: 15000 });
+    await page.evaluate(() => {
+      const fresh = document.documentElement.cloneNode(true);
+      for (const style of fresh.querySelectorAll("[id^=lexend-the-web]")) style.remove();
+      fresh.querySelector("#inline").removeAttribute("style");
+      document.documentElement.replaceWith(fresh);
+    });
+    const converted = (state) => page.waitForFunction((state) => document.readyState === state && /^"Lexend.*Georgia/.test(getComputedStyle(document.querySelector("#own")).fontFamily), state, { timeout: 15000 });
+    await converted("loading");
+    finish();
+    await converted("complete");
+    await page.waitForFunction(() => /^"Lexend.*Arial/.test(getComputedStyle(document.querySelector("#inline")).fontFamily));
   } finally { await page.close(); server.close(); }
 });
 
@@ -322,13 +341,13 @@ test("repair leaves settled sections alone and follows the reader", async () => 
 
 // Hidden text keeps its place, so nothing but its visibility gives it away.
 test("text that becomes visible where it already was is repaired", async () => {
-  for (const hide of ["visibility:hidden", "opacity:0", "content-visibility:hidden"]) {
-    const page = await openPage(browser, `<!doctype html><style>body{font:16px/20px Arial}.clip{width:120px;height:20px;overflow:hidden}.closed{${hide}}</style>
+  for (const [hide, open] of [["visibility:hidden"], ["visibility:hidden", true], ["opacity:0"], ["content-visibility:hidden"]]) {
+    const page = await openPage(browser, `<!doctype html><style>body{font:16px/20px Arial}.clip{width:120px;height:20px;overflow:hidden}.closed:not([open]){${hide}}</style>
       <section><p>Text that is always there</p><div class="closed"><div class="clip">Words that need several lines</div></div></section>`, { settings: { layoutRepair: true, textScale: 120 } });
     try {
       await page.waitForTimeout(500);
       assert.equal(await page.evaluate(() => document.querySelector(".clip").clientHeight), 20, `${hide}: hidden text is left alone`);
-      await page.evaluate(() => document.querySelector(".closed").classList.remove("closed"));
+      await page.evaluate((open) => { const box = document.querySelector(".closed"); if (open) box.setAttribute("open", ""); else box.classList.remove("closed"); }, open);
       await page.waitForFunction(() => document.querySelector(".clip").clientHeight >= 40, null, { timeout: 4000 }).catch(() => assert.fail(`${hide}: never repaired`));
     } finally { await page.close(); }
   }

@@ -50,7 +50,7 @@ test("bundled symbols render missing icons while site glyphs win and pause resto
       pseudo: getComputedStyle(document.getElementById("generated"), "::before").fontFamily,
       shadow: getComputedStyle(document.getElementById("host").shadowRoot.getElementById("shadow-icon")).fontFamily
     }));
-    for (const path of ["src/settings.js", "src/protection.js", "src/adaptive-controls.js", "src/adaptive-layout.js", "src/repair.js", "src/content.js"]) {
+    for (const path of ["src/settings.js", "src/protection.js", "src/rules.js", "src/adaptive-controls.js", "src/adaptive-layout.js", "src/repair.js", "src/content.js"]) {
       await page.addScriptTag({ path: resolve(path) });
     }
     assert.equal(requests.some((url) => url.endsWith("nerd-fonts-symbols.woff2")), false, "paused extension does not fetch symbols");
@@ -83,7 +83,7 @@ test("bundled symbols render missing icons while site glyphs win and pause resto
       code: getComputedStyle(document.getElementById("code")).fontFamily,
       ignored: getComputedStyle(document.getElementById("ignored")).fontFamily
     }));
-    assert.match(families.missing, /^SiteIcons, Arial, "Lexend Nerd Symbols"$/);
+    assert.match(families.missing, /^SiteIcons, (?:"Lexend for the Web", )?Arial, "Lexend Nerd Symbols"$/);
     assert.equal(families.pseudo, originals.pseudo, "generated icons are left to the site");
     assert.match(families.shadow, /Lexend Nerd Symbols/);
     assert.doesNotMatch(families.code, /Lexend Nerd Symbols/);

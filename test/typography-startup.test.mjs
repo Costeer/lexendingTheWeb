@@ -88,7 +88,8 @@ const prepare = async (context, saved = { enabled: true, scope: "all", textScale
     requestAnimationFrame(watchFrames);
     LexendLayout = { create: (options) => {
       const layout = create(options);
-      return { ...layout, capture: (...args) => {
+      // These tests follow measurements, which plain prose would not need.
+      return { ...layout, isProse: () => false, capture: (...args) => {
         // Record the actual preload promises, rather than inferring their
         // completion from whichever font faces this capture currently uses.
         if (startupDeadline) startupDeadlineEvents.push({ kind: "capture" });
@@ -112,7 +113,7 @@ test.after(async () => { await browser?.close(); });
 // Install the shared modules before preparing the stub and instrumenting capture.
 const createContext = browser => browser.newContext().then(async context => {
   await context.addInitScript({ path: resolve("src/settings.js") });
-  for (const name of ["protection", "adaptive-controls", "adaptive-layout", "repair"]) await context.addInitScript({ path: resolve(`src/${name}.js`) });
+  for (const name of ["protection", "rules", "adaptive-controls", "adaptive-layout", "repair"]) await context.addInitScript({ path: resolve(`src/${name}.js`) });
   return context;
 });
 

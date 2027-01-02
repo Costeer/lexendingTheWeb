@@ -5,7 +5,8 @@
   "description": "Make websites easier to read with Lexend.",
   "homepage_url": "https://github.com/Costeer/lexendingTheWeb",
   "permissions": [
-    "storage"
+    "storage",
+    "scripting"
   ],
   "background": {
     "scripts": [
@@ -52,6 +53,8 @@
       "js": [
         "src/settings.js",
         "src/protection.js",
+        "src/font.js",
+        "src/rules.js",
         "src/adaptive-controls.js",
         "src/adaptive-layout.js",
         "src/repair.js",

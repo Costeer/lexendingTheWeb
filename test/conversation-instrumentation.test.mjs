@@ -25,7 +25,7 @@ test('incoming counter detects a new branch and rejects repeated text scanning',
       'if (parent) incoming.add(parent), checked = new WeakSet();', 'expensive text scanning');
     for (const [label, runtime] of [['current', source], ['expensive control', broken]]) {
       const page = await openPage(browser, '<!doctype html><style>body{font:16px Arial}</style><main>Streaming: '
-        + '<p>Existing reply</p>'.repeat(200) + '</main>', { transform: () => instrumentContent(runtime) });
+        + '<p>Existing reply</p>'.repeat(200) + '</main>', { engine: 'elements', transform: () => instrumentContent(runtime) });
       try {
         const result = await page.evaluate(async () => {
           const main = document.querySelector('main'), before = __probe.inspected;

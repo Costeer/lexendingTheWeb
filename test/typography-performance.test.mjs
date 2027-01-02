@@ -24,7 +24,7 @@ const prepare = async (page, html, { settings = {}, beforeStart, settle = true, 
     };
     globalThis.__state = () => { let state; runtime.forEach((fn) => fn({ type: "LEXEND_GET_STATE" }, null, (value) => { state = value; })); return state; };
   }, settings);
-  for (const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"]) {
+  for (const name of ["settings", "protection", "rules", "adaptive-controls", "adaptive-layout", "repair", "content"]) {
     if (name === "content") await beforeStart?.(page);
     const path = resolve(process.env.LEXEND_TEST_SOURCE ?? ".", `src/${name}.js`);
     if (inspect && name === "content") await page.addScriptTag({ content: instrumentContent(await readFile(path, "utf8")) });
@@ -49,7 +49,8 @@ test("startup paints loaded Lexend before any full-page layout work", async () =
       globalThis.__layoutWork = 0;
       globalThis.LexendLayout = { create: (options) => {
         const layout = create(options);
-        return { ...layout,
+        // Plain prose would not be measured at all, and hide repeated work.
+        return { ...layout, isProse: () => false,
           capture: (...args) => { __layoutWork++; return layout.capture(...args); },
           repair: (...args) => { __layoutWork++; return layout.repair(...args); }
         };
@@ -390,7 +391,7 @@ test("large pages reuse measurements, preserve protected branches, and rest whil
       Element.prototype.getBoundingClientRect = function () { __boxReads++; return nativeBox.call(this); };
     });
     const original = await page.evaluate(() => __protected());
-    for (const name of ["settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"]) await page.addScriptTag({ path: resolve(`src/${name}.js`) });
+    for (const name of ["settings", "protection", "rules", "adaptive-controls", "adaptive-layout", "repair", "content"]) await page.addScriptTag({ path: resolve(`src/${name}.js`) });
     await page.evaluate(() => __update({ enabled: true }));
     await page.evaluate(() => document.fonts.ready);
     await page.waitForFunction(() => __state()?.healthy && !__state().pending);

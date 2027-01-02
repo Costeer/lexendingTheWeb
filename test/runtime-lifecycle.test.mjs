@@ -31,7 +31,7 @@ const prepare = async (html, { before, inspect = false, layoutRepair = true } = 
     globalThis.__state = () => { let result; runtime.forEach((fn) => fn({ type: "LEXEND_GET_STATE" }, null, (value) => { result = value; })); return result; };
   }, layoutRepair);
   await before?.(page);
-  for (const name of ["shadow-discovery", "settings", "protection", "adaptive-controls", "adaptive-layout", "repair", "content"]) {
+  for (const name of ["shadow-discovery", "settings", "protection", "rules", "adaptive-controls", "adaptive-layout", "repair", "content"]) {
     let source = await readFile(resolve(`src/${name}.js`), "utf8");
     if (inspect && name === "content") source = instrumentContent(source);
     if (inspect && name === "adaptive-layout") {
@@ -48,7 +48,8 @@ const prepare = async (html, { before, inspect = false, layoutRepair = true } = 
       const create = LexendLayout.create;
       globalThis.__layoutCalls = { capture: 0, repair: 0 };
       globalThis.LexendLayout = { create: (...args) => {
-        const owner = { ...create(...args) };
+        // Counted as measurements, which plain prose would not need.
+        const owner = { ...create(...args), isProse: () => false };
         for (const name of ["capture", "repair"]) {
           const run = owner[name];
           owner[name] = (...values) => { __layoutCalls[name]++; return run(...values); };

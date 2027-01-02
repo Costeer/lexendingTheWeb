@@ -21,6 +21,7 @@
     let escapedFixed = false;
     for (let depth = 0; current && depth < 10; depth++, current = current.parentElement ?? current.getRootNode()?.host) {
       const css = current === element ? style : styleFor(current);
+      if (css.plain && !escapedFixed) continue;
       if (Number(css.opacity) === 0 || css.visibility === "hidden" || (css.clip !== "auto" && css.clip !== "")) return false;
       // A fixed descendant escapes scrolling ancestors' geometric clips until
       // an ancestor actually owns its containing block. Continue checking
@@ -73,8 +74,8 @@
   const hangulTokens = (element) => {
     const result = [];
     for (const node of element.childNodes) {
-      if (node.nodeType !== Node.TEXT_NODE || node.textContent.length > 500 || !/\p{Script=Hangul}/u.test(node.textContent)) continue;
-      for (const match of node.textContent.matchAll(/\S+/gu)) {
+      if (node.nodeType !== Node.TEXT_NODE || node.length > 500 || !/\p{Script=Hangul}/u.test(node.data)) continue;
+      for (const match of node.data.matchAll(/\S+/gu)) {
         const range = document.createRange();
         range.setStart(node, match.index); range.setEnd(node, match.index + match[0].length);
         const fragments = [...range.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
@@ -92,7 +93,7 @@
     const texts = textRects(element);
     // Another font leaves most of an element's style as it was.
     if (native) return { ...native, box, texts, text: bounds(texts), scrollWidth: element.scrollWidth, scrollHeight: element.scrollHeight,
-      clientWidth: element.clientWidth, clientHeight: element.clientHeight, font: style.font, hangulTokens: hangulTokens(element),
+      clientWidth: element.clientWidth, clientHeight: element.clientHeight, font: style.font, hangulTokens: native.hangulTokens.length ? hangulTokens(element) : [],
       authoredTop: undefined, authoredHeight: undefined, contentBounds: undefined };
     return {
       box, texts, text: bounds(texts), scrollWidth: element.scrollWidth, scrollHeight: element.scrollHeight,
@@ -109,8 +110,21 @@
       textOverflow: style.textOverflow, transform: style.transform, hangulTokens: hangulTokens(element)
     };
   };
+  // A pass asks for the same text several times, and changes none of it.
+  let collected = null;
   const textElementsIn = (root) => {
-    const elements = new Set(), windows = new WeakMap();
+    if (!collected) return collectText(root, new WeakMap());
+    if (!collected.texts.has(root)) collected.texts.set(root, collectText(root, collected.windows));
+    return collected.texts.get(root);
+  };
+  const collecting = (callback) => {
+    const previous = collected;
+    collected = { texts: new Map(), windows: new WeakMap() };
+    try { return callback(); }
+    finally { collected = previous; }
+  };
+  const collectText = (root, windows) => {
+    const elements = new Set();
     const add = (element) => {
       if (element && !elements.has(element) && !protection.protected(element) && !protection.rolling(element, windows)) elements.add(element);
     };
@@ -127,7 +141,14 @@
   const mediaSelector = "img,video,canvas";
   const mediaIn = (root) => [...root.matches?.(mediaSelector) ? [root] : [], ...root.querySelectorAll?.(mediaSelector) ?? []];
   // Reads each property at most once, and only if something asks for it.
-  class PaintStyle { constructor(css) { this.css = css; this.known = {}; } }
+  class PaintStyle {
+    constructor(css) { this.css = css; this.known = {}; }
+    // Most ancestors can neither hide nor cut off what is inside them.
+    get plain() {
+      return this.known.plain ??= this.position !== "fixed" && this.position !== "absolute" && Number(this.opacity) !== 0 && this.visibility !== "hidden"
+        && (this.clip === "auto" || this.clip === "") && !/hidden|clip/.test(this.overflowX) && !/hidden|clip/.test(this.overflowY);
+    }
+  }
   for (const name of ["display", "visibility", "opacity", "clip", "clipPath", "textIndent", "position", "left", "transform",
     "perspective", "filter", "backdropFilter", "contain", "willChange", "overflowX", "overflowY"]) {
     Object.defineProperty(PaintStyle.prototype, name, { get() { return this.known[name] ??= this.css[name]; } });
@@ -174,7 +195,7 @@
       styles: new WeakMap(), pseudoStyles: new WeakMap(), paintStyles: new WeakMap(),
       snapshots: [new WeakMap(), new WeakMap()],
       textRects: new WeakMap(), containedRects: new WeakMap(), visible: new WeakMap(),
-      boxes: new WeakMap(), hasBox: new WeakMap()
+      boxes: new WeakMap(), hasBox: new WeakMap(), media: new WeakMap()
     });
     // Until a repair is written, only the font differs from the baseline.
     let pristine = false;
@@ -182,7 +203,14 @@
       pristine = false;
       if (measurements) measurements = freshMeasurements();
     };
+    // Checks of neighbours ask for the same boxes, and share their answers.
+    let sharing = false;
+    const together = (callback) => withMeasurements(() => {
+      sharing = true;
+      try { return callback(); } finally { sharing = false; }
+    });
     const withMeasurements = (callback) => {
+      if (sharing) return callback();
       const previous = measurements;
       measurements = freshMeasurements();
       editorOwnership = new WeakMap();
@@ -315,6 +343,7 @@
     // A cloned element carries our repairs as if the page had written them.
     // Take the authored values from the element it was copied from.
     const releaseCopies = (branch) => {
+      if (!edits.size) return [];
       const copies = [...branch.querySelectorAll("[data-lexend-layout-repair]")];
       if (branch.matches("[data-lexend-layout-repair]")) copies.push(branch);
       for (const copy of copies) {
@@ -586,8 +615,9 @@
     let aroundPaint = null;
     // Baselines of every branch that is still settled, for changes of colour.
     let known = new WeakMap();
+    const prompt = (input) => input.placeholder || (input.value === input.defaultValue ? input.value : "");
     const trace = (branch, scopes, others, previous = null) => {
-      const shape = [], paint = [], origin = boxFor(branch);
+      const shape = [], paint = [], fields = [], origin = boxFor(branch);
       const add = (value) => previous === null || previous.shape[shape.length] === value ? shape.push(value) : 0;
       const place = (box) => [box.left - origin.left, box.right - origin.left, box.top - origin.top, box.bottom - origin.top].map((value) => Math.round(value * 4)).join();
       if (!add(`${Math.round(origin.left * 4)},${Math.round(origin.width * 4)}`)) return null;
@@ -598,7 +628,11 @@
           // Hidden text is not measured, and can appear without moving anything.
           if (!add(element) || !add(text && place(text)) || !add(shows(element))) return null;
           paint.push(styleFor(element).color);
-          if (element.localName === "input" && !add(element.placeholder || (element.value === element.defaultValue ? element.value : ""))) return null;
+          if (element.localName === "input") {
+            const value = prompt(element);
+            if (!add(value)) return null;
+            fields.push([element, value]);
+          }
           if (control(element)) for (const pseudo of ["::before", "::after"]) {
             const css = styleFor(element, pseudo);
             if (css.content !== "none" && !add(`${css.content};${css.width};${css.left};${css.visibility}`)) return null;
@@ -613,7 +647,18 @@
         paint.push(`${css.backgroundColor};${css.backgroundImage}`);
       }
       if (previous && previous.shape.length !== shape.length) return null;
-      return { shape, others, paint: paint.join() };
+      const boxes = new Map();
+      for (const scope of scopes) for (const element of textElementsIn(scope)) boxes.set(element, boxFor(element));
+      for (const element of others) boxes.set(element, boxFor(element));
+      return { boxes, media: scopes.some((scope) => mediaIn(scope).length > 0), shape, others, fields, paint: paint.join(), width: origin.width, height: origin.height, left: origin.left };
+    };
+    // Whether a branch has another size than it was left with. Where nothing in
+    // or before it changed, this is the only way others can affect it. Prompts
+    // are the one thing measured here that changes without a record.
+    const resized = (branch) => {
+      const known = traces.get(branch), box = readBox(branch);
+      return !known || Math.abs(known.width - box.width) > 0.2 || Math.abs(known.height - box.height) > 0.2 || Math.abs(known.left - box.left) > 0.2
+        || known.fields.some(([input, value]) => prompt(input) !== value);
     };
     const scopesByBranch = (region) => {
       const scopes = new Map([...region.branches].map((branch) => [branch, [branch]]));
@@ -632,19 +677,229 @@
       }
       for (const [branch, scopes] of scopesByBranch(region)) traces.set(branch, trace(branch, scopes, others.get(branch)));
     };
-    // Which branches need another look, and whether colours changed.
+    // Whether something reaches into the padding above or below the contents.
+    const pads = ({ top, bottom }, element, slack) => {
+      const css = styleFor(element), box = boxFor(element), side = (name) => parseFloat(css[name]) || 0;
+      return top < box.top + side("paddingTop") + side("borderTopWidth") - slack || bottom > box.bottom - side("paddingBottom") - side("borderBottomWidth") + slack;
+    };
+    // Light text on a picture gets a backdrop where it takes more room than in
+    // the page's own font.
+    const onPicture = (branch, texts) => {
+      if (!texts.some((element) => lightText(styleFor(element).color))) return false;
+      for (let parent = ancestor(branch), depth = 0; parent && depth < 6; parent = ancestor(parent), depth++) if (/url\(/.test(styleFor(parent).backgroundImage)) return true;
+      return [...document.querySelectorAll("img,video")].some((image) => intersection(boxFor(image), boxFor(branch)) > 0);
+    };
+    // Large words are made smaller where they would break.
+    const holdsWords = (element, branch) => {
+      const css = styleFor(element), size = parseFloat(css.fontSize);
+      if (size < 28 && !element.closest("h1,h2,h3,h4,h5,h6,[role='heading'],a[href]")) return true;
+      let block = element;
+      while (block !== branch && styleFor(block).display === "inline") block = block.parentElement;
+      const outer = boxFor(block), room = Math.min(outer.width, innerWidth - Math.max(0, outer.left)) - (parseFloat(styleFor(block).paddingLeft) || 0) - (parseFloat(styleFor(block).paddingRight) || 0) - Math.max(8, (parseFloat(css.letterSpacing) || 0) * 2);
+      const text = bounds(directTextRects(element));
+      if (!text || text.bottom - text.top < size * 2 && text.right - text.left < room) return true;
+      if (css.wordBreak === "break-all" || css.hyphens === "auto") return false;
+      return element.textContent.split(/\s+/).every((word) => word.length * (size * 1.2 + (parseFloat(css.letterSpacing) || 0)) < room);
+    };
+    // Text that only got longer needs no repair where it can simply flow: every
+    // box around it grew with it, nothing is cut off, and everything else kept
+    // its size. That holds in any font, so the page's own is not laid out.
+    const flows = (element, before, prose = false) => {
+      const css = styleFor(element), inline = css.display === "inline";
+      if (!/^(?:block|inline|list-item|flow-root|flex|grid)$/.test(css.display) || !/^(?:static|relative)$/.test(css.position) || css.cssFloat !== "none"
+          || css.overflowX !== "visible" || css.overflowY !== "visible" || css.whiteSpace === "nowrap" || css.whiteSpace === "pre" || css.webkitLineClamp !== "none" && css.webkitLineClamp
+          || css.backgroundImage !== "none" || css.transform !== "none" || !prose && heading(element) || control(element) && !(inline && element.localName === "a")) return false;
+      const box = boxFor(element);
+      if (before && !inline && (Math.abs(before.width - box.width) > 0.25 || box.height < before.height - 0.25)) return false;
+      if (!inline && (element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1)) return false;
+      const text = bounds(directTextRects(element));
+      if (!text) return true;
+      // Low lines let their letters stick out, which the block has to hold.
+      let block = element;
+      while (block && styleFor(block).display === "inline") block = ancestor(block);
+      const room = block ? boxFor(block) : box;
+      return text.left >= room.left - 1 && text.right <= room.right + 1 && text.top >= room.top - 1 && text.bottom <= room.bottom + 1
+        // A line that no longer fits starts in the padding.
+        && !(block && pads(text, block, EPSILON));
+    };
+    // A neighbour that spills over or floats can lie on what comes next to it.
+    const calmAround = (element, calm) => {
+      const siblings = ancestor(element)?.children ?? [], next = [element.previousElementSibling, element.nextElementSibling];
+      const stays = (sibling) => {
+        const css = styleFor(sibling);
+        return /^(?:static|relative)$/.test(css.position) && css.cssFloat === "none" && (css.overflowY !== "visible" || sibling.scrollHeight <= sibling.clientHeight + 1);
+      };
+      return (siblings.length <= 16 ? [...siblings] : next).every((sibling) => !sibling || sibling === element || !(sibling instanceof HTMLElement)
+        || styleFor(sibling).display === "none" || !edits.has(sibling) && (next.includes(sibling) ? calm(sibling) : stays(sibling)));
+    };
+    // Long text that wide gutters leave little room for gets some of it back.
+    const squeezed = (element) => {
+      const css = styleFor(element), side = (name) => parseFloat(css[name]) || 0;
+      if (boxFor(element).width - side("paddingLeft") - side("paddingRight") - side("borderLeftWidth") - side("borderRightWidth") >= 260 || element.textContent.trim().split(/\s+/).length < 16) return false;
+      if (side("marginLeft") >= 24 && side("marginRight") >= 24) return true;
+      for (let current = element, depth = 0; current && depth < 4; current = ancestor(current), depth++) {
+        const outer = styleFor(current);
+        if ((parseFloat(outer.paddingLeft) || 0) + (parseFloat(outer.paddingRight) || 0) >= 64) return true;
+      }
+      return false;
+    };
+    // A block can reach into the padding of the one that holds it, too.
+    const spills = (element) => {
+      const parent = ancestor(element);
+      return styleFor(element).display !== "inline" && parent && parent !== document.body && !/auto|scroll/.test(styleFor(parent).overflowY)
+        && pads(boxFor(element), parent, 1);
+    };
+    const grewFreely = (branch, region, targets) => withMeasurements(() => {
+      const before = traces.get(branch);
+      if (!before || before.media || branch.shadowRoot || [...region.nested].some((root) => region.owner(root.host) === branch)) return false;
+      const growing = new Set();
+      for (const target of targets) {
+        let current = target;
+        for (; current && current !== document.body && !growing.has(current); current = ancestor(current)) {
+          // A panel with a scrollbar takes any amount of text.
+          if (!branch.contains(current) && /auto|scroll/.test(styleFor(current).overflowY)) break;
+          if (edits.has(current) || !flows(current, before.boxes.get(current)) || spills(current) || !calmAround(current, () => true)) return false;
+          growing.add(current);
+        }
+      }
+      const added = [], texts = textElementsIn(branch);
+      for (const element of texts) {
+        if (before.boxes.has(element)) continue;
+        for (let current = element; !growing.has(current); current = current.parentElement) {
+          if (current === branch || !flows(current) || spills(current)) return false;
+          growing.add(current);
+        }
+        if (/\p{Script=Hangul}/u.test(element.textContent)) return false;
+        added.push(element);
+      }
+      if (branch.querySelector(mediaSelector)) return false;
+      for (const [element, old] of before.boxes) {
+        if (edits.has(element) || !element.isConnected) return false;
+        if (growing.has(element)) { if (/\p{Script=Hangul}/u.test(element.textContent)) return false; continue; }
+        // Words in the same paragraph move along, and wrap where they may.
+        if (styleFor(element).display === "inline" && growing.has(element.parentElement) && flows(element)) { growing.add(element); continue; }
+        const box = boxFor(element);
+        if (Math.abs(box.width - old.width) > 0.25 || Math.abs(box.height - old.height) > 0.25 || Math.abs(box.left - old.left) > 0.25) return false;
+      }
+      for (const element of growing) if (texts.has(element) && (squeezed(element) || !holdsWords(element, branch))) return false;
+      if (onPicture(branch, [...growing])) return false;
+      accept(branch, added, [...before.others, ...added]);
+      return true;
+    });
+    // Colours are the page's own, whatever the font.
+    const accept = (branch, texts, others) => {
+      if (texts.length) {
+        baseline = new Map(); textElements = new Set(); slotted = new Set(); scopes = [branch];
+        for (const element of texts) {
+          const state = captureSnapshot(element);
+          if (state) { baseline.set(element, state); textElements.add(element); known.set(element, state); }
+        }
+        repairSolidContrast();
+      }
+      const left = trace(branch, [branch], others);
+      if (left) left.flowed = true;
+      traces.set(branch, left);
+    };
+    // The same goes for plain prose that is seen for the first time: blocks of
+    // words above each other, in boxes that hold all of them. Words wrap as
+    // the page's author wanted them to, so there is nothing to compare.
+    //
+    // Buttons, fields and rows of them are as safe while sizes are the page's
+    // own. Every repair of one answers to a label that wraps, sticks out or
+    // sits off its middle, or to neighbours that touch, and all of that shows.
+    const comfortable = (element) => {
+      const css = styleFor(element), box = boxFor(element), side = (name) => parseFloat(css[name]) || 0;
+      if (!/^(?:static|relative)$/.test(css.position) || css.cssFloat !== "none" || css.transform !== "none" || css.backgroundImage !== "none"
+          || parseFloat(css.fontSize) > 18 || css.textOverflow !== "clip" || box.left < 0 || box.right > innerWidth
+          || element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1) return false;
+      if (["::before", "::after"].some((name) => !/^(?:none|normal)$/.test(styleFor(element, name).content))) return false;
+      if (element.localName === "input") return true;
+      // Letters taller than their line need more room than the label shows.
+      if (parseFloat(css.lineHeight) < parseFloat(css.fontSize) * 1.25) return false;
+      const text = bounds([element, ...element.getElementsByTagName("*")].flatMap((inner) => directTextRects(inner)));
+      return css.overflowX === "visible" && css.overflowY === "visible" && (!text
+        || text.left >= box.left + side("paddingLeft") + side("borderLeftWidth") - 1 && text.right <= box.right - side("paddingRight") - side("borderRightWidth") + 1
+        && text.top >= box.top - 0.1 && text.bottom <= box.bottom + 0.1 && Math.abs(text.top + text.bottom - box.top - box.bottom) <= 5);
+    };
+    const isRow = (element) => {
+      const css = styleFor(element), children = [...element.children];
+      if (css.display !== "flex" || css.flexDirection !== "row" || children.length > 8 || directTextRects(element).length) return false;
+      const boxes = children.map((child) => boxFor(child)), outer = boxFor(element);
+      return boxes.every((box, index) => box.width > 0 && box.left >= outer.left - 1 && box.right <= outer.right + 1 && box.top >= outer.top - 1 && box.bottom <= outer.bottom + 1
+        && (!index || box.left >= boxes[index - 1].right - 0.5 && box.top < boxes[index - 1].bottom));
+    };
+    const proseLimit = 400;
+    const isProse = (branch, region, controls = false) => withMeasurements(() => {
+      if (branch.shadowRoot || [...region.nested].some((root) => region.owner(root.host) === branch)) return false;
+      const elements = [branch, ...branch.getElementsByTagName("*")];
+      const unfit = controls ? unproseSelector : `${unproseSelector},${controlSelector}`;
+      if (elements.length > proseLimit || branch.matches(unfit) || branch.querySelector(unfit) || branch.closest(panelSelector)) return false;
+      if (/\p{Script=Hangul}/u.test(branch.textContent)) return false;
+      const stacked = (element) => {
+        const css = styleFor(element);
+        return /^(?:block|inline|list-item|flow-root)$/.test(css.display) || element.childElementCount === 1 && /^(?:flex|grid)$/.test(css.display);
+      };
+      // Halves of one control that no longer have the same height.
+      const stepped = (element) => {
+        const next = element.nextElementSibling;
+        if (!next?.matches(actionSelector) || !element.matches(actionSelector)) return false;
+        const box = boxFor(element), other = boxFor(next);
+        return Math.abs(other.left - box.right) <= 5 && other.top < box.bottom && Math.abs(box.height - other.height) > 0.25;
+      };
+      const inRow = new Set();
+      for (const element of elements) {
+        if (edits.has(element) || !(element instanceof HTMLElement)) return false;
+        const row = controls && !stacked(element) && isRow(element);
+        if (row || inRow.has(element)) for (const child of element.children) inRow.add(child);
+        if (inRow.has(element) && directTextRects(element).length > 1) return false;
+        if (protection.protected(element)) { if (styleFor(element).display !== "inline") return false; continue; }
+        if (element.localName === "br") continue;
+        if (stepped(element) || spills(element)) return false;
+        if (element.matches(controlSelector)) {
+          if (!comfortable(element) || [element, ...element.getElementsByTagName("*")].some((inner) => directTextRects(inner).length > 1)) return false;
+          continue;
+        }
+        if (!row && !stacked(element) || !flows(element, null, true)) return false;
+      }
+      // What sticks out of the next branch can lie on this one.
+      const contained = (element) => {
+        if (element.getElementsByTagName("*").length > proseLimit) return false;
+        const box = boxFor(element);
+        return [...textElementsIn(element)].every((inner) => { const text = bounds(directTextRects(inner)); return !text || text.top >= box.top - 1 && text.bottom <= box.bottom + 1; });
+      };
+      if (!calmAround(branch, (element) => stacked(element) && flows(element, null, true) && contained(element))) return false;
+      let parent = ancestor(branch);
+      for (; parent && parent !== document.body && parent !== document.documentElement; parent = ancestor(parent)) {
+        const css = styleFor(parent);
+        if (edits.has(parent) || !stacked(parent) || spills(parent)) return false;
+        if (/auto|scroll/.test(css.overflowY)) { if (css.backgroundImage !== "none") return false; break; }
+        if (!flows(parent, null, true) || parent.parentElement !== document.body && !calmAround(parent, (element) => stacked(element) && flows(element, null, true))) return false;
+      }
+      const texts = [...textElementsIn(branch)];
+      if (!texts.every((element) => (element.closest(controlSelector) || holdsWords(element, branch)) && !squeezed(element)) || onPicture(branch, texts)) return false;
+      accept(branch, texts, elements.filter((element) => !protection.protected(element)));
+      return true;
+    });
+    const controlSelector = "button,input,[role='button']", actionSelector = `a[href],${controlSelector}`;
+    const panelSelector = "dialog,[role='dialog'],[aria-modal='true']";
+    const unproseSelector = `${panelSelector},img,video,canvas,svg,iframe,object,embed,picture,table,select,textarea,label,summary,slot,marquee,[contenteditable],input[type]:not([type='text' i],[type='search' i],[type='email' i],[type='url' i],[type='tel' i])`;
+    // Which branches need another look, and which only changed colours.
     const compare = (region) => withMeasurements(() => {
       const changed = new Set();
       const around = paintAround(region), before = aroundPaint;
-      let repainted = false;
+      const repainted = new Set();
       aroundPaint = around;
       for (const [branch, scopes] of scopesByBranch(region)) {
         const previous = traces.get(branch), current = previous ? trace(branch, scopes, previous.others, previous) : null;
-        if (!current) changed.add(branch);
-        else if (around !== before || current.paint !== previous.paint) { repainted = true; previous.paint = current.paint; }
+        // What its text takes up in the page's own font is not known, which
+        // only matters once a picture is behind it.
+        if (!current || previous.flowed && (around !== before || current.paint !== previous.paint)
+            && (/url\(/.test(current.paint) || onPicture(branch, [...textElementsIn(branch)]))) changed.add(branch);
+        else if (around !== before || current.paint !== previous.paint) { repainted.add(branch); previous.paint = current.paint; }
       }
-      return { changed, repainted };
+      return { changed, repainted, around: around !== before };
     });
+    const forgetPaint = () => { aroundPaint = null; };
     const forget = () => { scopes = []; traces = new WeakMap(); known = new WeakMap(); aroundPaint = null; };
     // Whether one of our edits outside the changed branches depends on them.
     const entangled = (region) => [...region.around].some((element) => edits.has(element))
@@ -652,9 +907,11 @@
     // New colours leave every size as it was: only contrast is looked at again.
     const paintCategories = ["overlay-contrast", "solid-text-contrast"];
     const repaint = (region) => withMeasurements(() => {
+      let restored = false;
       for (const [element, properties] of edits) {
         const painted = [...properties].filter(([, { category }]) => paintCategories.includes(category));
         if (!painted.length || !region.contains(element)) continue;
+        restored = true;
         for (const [property, original] of painted) { restoreProperty(element, property, original); properties.delete(property); }
         const mark = attributes.get(element)?.get("data-lexend-layout-repair");
         const left = (mark?.applied ?? "").split(" ").filter((category) => category && !paintCategories.includes(category)).join(" ");
@@ -673,14 +930,14 @@
       textElements = new Set();
       slotted = new Set();
       scopes = region.everything;
-      for (const scope of scopes) for (const element of textElementsIn(scope)) {
+      for (const scope of [...region.branches, ...region.nested]) for (const element of textElementsIn(scope)) {
         if (known.has(element)) { baseline.set(element, known.get(element)); textElements.add(element); }
       }
+      const unwritten = measurements;
       repairOverlays();
       repairSolidContrast();
-      const colours = compare(region);
-      // Our own corrections are not a change to react to.
-      return colours.changed.size === 0;
+      // Without corrections, everything is as it was just compared.
+      if (restored || measurements !== unwritten) compare(region);
     });
     const pseudoBox = (element, name) => {
       const css = styleFor(element, `::${name}`);
@@ -1650,10 +1907,15 @@
         const css = styleFor(element);
         return css.backgroundImage !== "none" || css.backdropFilter && css.backdropFilter !== "none" ? null : rgb(css.backgroundColor);
       });
-      const mediaBoxes = remember((element) => {
-        const media = element.querySelectorAll("img,video,canvas,svg");
-        return media.length > 128 ? null : [...media].map((item) => rect(readBox(item)));
-      });
+      // A page's background is behind every branch, and asks for all of them.
+      const mediaBoxes = (element) => {
+        const known = measurements.media;
+        if (!known.has(element)) {
+          const media = element.querySelectorAll("img,video,canvas,svg");
+          known.set(element, media.length > 128 ? null : [...media].map((item) => rect(readBox(item))));
+        }
+        return known.get(element);
+      };
       for (const element of [...textElements, ...slotted]) {
         if (!/\p{L}|\p{N}/u.test([...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join(""))
             || element.closest(":disabled,[aria-disabled='true'],[inert]")) continue;
@@ -1874,7 +2136,7 @@
       finally { pristine = false; }
       if (region) remember(region);
     });
-    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, releaseCopies, release, compare, forget, entangled, repaint,
+    return Object.freeze({ capture, repair, restore, dispose, getFrameRequirement, releaseCopies, release, collecting, compare, resized, grewFreely, isProse, together, forgetPaint, forget, entangled, repaint, boxOf: (element) => readBox(element),
       refresh: (roots) => { capture(roots); repair(); } });
   };
 
