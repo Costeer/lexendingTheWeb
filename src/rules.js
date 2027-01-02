@@ -15,7 +15,7 @@
   // without a script looking at them. Headings, code, icons and editors only
   // have to empty the two inherited variables, and what would have inherited
   // the page's font takes it from `--lexend-own`.
-  const ON = "--lexend-on", GLYPHS = "--lexend-glyphs", OWN = "--lexend-own", SAID = "--lexend-said", PLAIN = "--lexend-plain", UA = "--lexend-ua", OFF = "--lexend-off", ICON = "--lexend-icon", GENERATED = "--lexend-generated", EDITED = "--lexend-edited", SHOWN = "--lexend-shown", SLOTTED = "--lexend-slotted";
+  const ON = "--lexend-on", GLYPHS = "--lexend-glyphs", OWN = "--lexend-own", SAID = "--lexend-said", PLAIN = "--lexend-plain", UA = "--lexend-ua", OFF = "--lexend-off", ICON = "--lexend-icon", GENERATED = "--lexend-generated", EDITED = "--lexend-edited", SLOTTED = "--lexend-slotted";
   const LEXEND = '"Lexend for the Web"', SYMBOLS = '"Lexend Nerd Symbols"';
   const NATIVE = "data-lexend-native";
   const firefox = CSS.supports("-moz-appearance", "none");
@@ -269,19 +269,19 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
     // Firefox can leave a component that shares an adopted stylesheet with the
     // styles it had before a change. Another one after it has worked out all
     // styles reaches every component.
-    const changed = new Map();
-    let showing = false;
-    const noteChange = ({ parentStyleSheet: sheet }, style) => {
+    const changed = new Set();
+    const noteChange = ({ parentStyleSheet: sheet }) => {
       if (!firefox || !sheet || sheet.ownerNode || sheet.parentStyleSheet) return;
-      changed.set(sheet, style);
       // Once for all components that were added together.
-      if (!showing) { showing = true; queueMicrotask(showChanges); }
+      if (!changed.size) queueMicrotask(showChanges);
+      changed.add(sheet);
     };
     const showChanges = () => {
-      showing = false;
-      if (!changed.size || !document.documentElement) return;
-      getComputedStyle(document.documentElement).color;
-      for (const style of changed.values()) { style.setProperty(SHOWN, "0"); style.removeProperty(SHOWN); }
+      if (changed.size && document.documentElement) getComputedStyle(document.documentElement).color;
+      for (const sheet of changed) {
+        // The page can be replacing it. It is read again after that.
+        try { sheet.deleteRule(sheet.insertRule("x-y{}", sheet.cssRules.length)); } catch {}
+      }
       changed.clear();
     };
     const convertRule = (rule, style, family) => {
@@ -299,10 +299,11 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       important ||= priority === "important";
       noteLayer(rule);
       if (both) declarations[0][1] = declarations[0][1].replace(/var\(--lexend-(?:on|glyphs|icon--[^,]+),\)/g, `var(${GENERATED},$&)`);
-      // Our rule for controls is outside the component, and would win.
-      if (selector.includes("::slotted")) declarations.push([SLOTTED, declarations[0][1]]);
+      // Our rule for controls is outside the component, and would win. It also
+      // sets their own font, so what inherits has to be invalid to inherit.
+      if (selector.includes("::slotted")) declarations.push([SLOTTED, declarations[0][1].replace(`var(${OWN},${initial})`, "0")]);
       for (const [name, value] of declarations) style.setProperty(name, value, priority);
-      noteChange(rule, style);
+      noteChange(rule);
       // Firefox ignores this for what stands directly in a nested at-rule.
       if (style.fontFamily === family && declarations[0][1] !== family) stop("nested declarations");
       converted.set(rule, { family, applied: style.fontFamily });
@@ -314,7 +315,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       if (!family) {
         if (hidesFont(style)) { if (!split(selectorOf(rule)).every((item) => pseudoElement.test(item))) stop("font shorthand"); }
         // A script took the font out again.
-        else if (converted.delete(rule)) { noteChange(rule, style); for (const name of [OWN, SAID, SLOTTED]) style.removeProperty(name); }
+        else if (converted.delete(rule)) { noteChange(rule); for (const name of [OWN, SAID, SLOTTED]) style.removeProperty(name); }
         return;
       }
       if (converted.get(rule)?.applied === family) return;
@@ -430,7 +431,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
         for (const [companion, said] of companionsFor(name, value)) if (known[companion] !== said + priority) {
           known[companion] = said + priority;
           style.setProperty(companion, said, priority);
-          noteChange(rule, style);
+          noteChange(rule);
         }
       }
     };
@@ -454,7 +455,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
         lengths.delete(sheet);
         everyRule(sheet.cssRules, (rule) => {
           const before = converted.get(rule), style = rule.style;
-          if (before || companions.has(rule)) noteChange(rule, style);
+          if (before || companions.has(rule)) noteChange(rule);
           for (const name of Object.keys(companions.get(rule) ?? {})) style.removeProperty(name);
           companions.delete(rule);
           if (!converted.delete(rule)) return;

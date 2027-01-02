@@ -636,7 +636,9 @@ test("a font rule that others move at once, and a stylesheet that a component to
   }));
 
 test("controls in a slot keep the font their component gives them", () => using(
-  `<!doctype html><style>body{font-family:Georgia}</style><div><template shadowrootmode="open"><style>::slotted(button){font-family:"Material Icons"}::slotted(input){font:inherit}</style><slot></slot></template><button>close</button><input><select></select></div>`, {}, async (page) => {
+  `<!doctype html><style>body{font-family:Georgia}</style><div><template shadowrootmode="open"><style>::slotted(button){font-family:"Material Icons"}::slotted(input){font:inherit}</style><slot></slot></template><button>close</button><input><select></select></div>
+   <section data-lexend-ignore style="font-family:Tahoma"><p><template shadowrootmode="open"><style>::slotted(button){font:inherit}</style><slot></slot></template><button>Save</button></p></section>`, {}, async (page) => {
+    await own(page, { "section button": "Tahoma" });
     assert.match(await page.evaluate(() => __family("button")), /^"Material Icons"/);
     assert.match(await page.evaluate(() => __family("input")), /^"Lexend for the Web", Georgia/);
     assert.match(await page.evaluate(() => __family("select")), /^"Lexend for the Web", (?!Georgia)/);
