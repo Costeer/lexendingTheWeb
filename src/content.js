@@ -819,10 +819,15 @@
     root.observe(document, { childList: true });
     parser = { stop: () => { root.disconnect(); parser = null; }, finish: () => {} };
   };
+  const intact = () => Boolean(rootSheets.get(document)?.[FAMILY]?.style.isConnected && document.getElementById(FONT_STYLE_ID));
+  // Some frameworks build the whole document anew, even while it loads.
+  const putBack = () => { if (!intact()) { installFonts(); installBoundaries(document); } };
   const finishRules = () => {
+    putBack();
     convertSheets();
     observe(document);
-    convertInline(inlineFonts(document));
+    // An inline font can be gone again since it was marked.
+    convertInline([...new Set([...inlineFonts(document), ...document.querySelectorAll(`[${FAMILY}]`)])]);
     protectCounters(counters(document));
     // Scripts that define or attach a component announce it, and markup shows
     // it in names and slots. Without either, one can only be a plain element
@@ -860,6 +865,7 @@
       // `document.open()` also removes the listener for the end of loading.
       if (document.readyState !== "loading") { parser.finish(); return; }
       guarded(() => {
+        putBack();
         convertSheets([document]);
         const started = performance.now();
         if (started < resting) return;
@@ -926,7 +932,7 @@
         if (addedNodes.length && target.childElementCount >= 5) protectCounters(counters(target, true));
       }
       // The page removed our stylesheets, or everything.
-      if (removed && !(rootSheets.get(document)?.[FAMILY]?.style.isConnected && document.getElementById(FONT_STYLE_ID))) convertByRules();
+      if (removed && !intact()) convertByRules();
       if (styled.size) {
         // So does one about inline styles that we had to change.
         for (const element of styled) if (inlineOverrides.has(element)) { styled.delete(element); reconvert.add(element); scheduleFrame(); }
@@ -1743,8 +1749,10 @@
       if (!isActive() || editing || !converted || parser) return;
       const host = event.composedPath()[0];
       if (rules) {
-        if (host instanceof Element && host.isConnected && host.shadowRoot && !observedRoots.has(host.shadowRoot)) guarded(() => convertRoot(host.shadowRoot));
-        settleRecords();
+        if (host instanceof Element && host.isConnected && host.shadowRoot && !observedRoots.has(host.shadowRoot)) {
+          guarded(() => convertRoot(host.shadowRoot));
+          settleRecords();
+        }
         return;
       }
       if (!(host instanceof Element) || host.ownerDocument !== document || !host.isConnected

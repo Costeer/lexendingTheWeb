@@ -19,7 +19,7 @@
   const LEXEND = '"Lexend for the Web"', SYMBOLS = '"Lexend Nerd Symbols"';
   const NATIVE = "data-lexend-native";
 
-  const iconFont = /icomoon|glyph|pictogram|icon|symbol|awesome|dingbat|wingding|musescore|mscore|creative[\s-]*commons|fontello|entypo|octicon|ionicon|^cc$/i;
+  const iconFont = /icomoon|glyph|pictogram|icon|symbol|awesome|dingbat|wingding|musescore|mscore|creative[\s-]*commons|fontello|entypo|octicon|ionicon|woocommerce|^star$|^cc$/i;
   const codeFont = /monospace|mono(?![a-z])|menlo|monaco|consolas|courier|iosevka|fira[\s_-]*code|source[\s_-]*code/i;
 
   // ---- Font lists --------------------------------------------------------
@@ -84,7 +84,7 @@
     // Where a variable is missing, the font is the one around the element.
     const said = `var(${SAID},${around(initial)})`;
     return [["font-family", kind === "code" ? said : `${iconsIn(family)} ${unless(names, `var(${ON},)`)} ${said} ${unless(names, `var(${GLYPHS},)`)}`],
-      [SAID, family.replace(/,\s*(?:inherit|unset)\s*\)/g, ")")], [OWN, `var(${SAID},inherit)`]];
+      [SAID, family.replace(/,\s*(?:inherit|unset)\s*\)/gi, ")")], [OWN, `var(${SAID},inherit)`]];
   };
   // What a converted style said before, as read from its copy.
   const authored = (style) => {
@@ -117,7 +117,7 @@ ${controls}{${OWN}:${control};font-family:${lexend(control)}}
 ${code}{${off};${OWN}:monospace}
 math{${off};${OWN}:math}textarea{${OWN}:monospace}
 ${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-family:var(${OWN},${text}) var(${EDITED},)}svg[font-family]{font-family:revert-layer}svg>*{${PLAIN}:0}svg :is(${headings ? `${headings},` : ""}${ignored}){font-family:revert-layer;${PLAIN}:0}${extra.edited ? `:is(${editors})>*{${EDITED}:0}` : ""}}
-${extra.pseudo ? `@property ${GENERATED}{syntax:"*";inherits:false}${extra.pseudo}{${GENERATED}: }` : ""}
+${extra.pseudo ? `@property ${GENERATED}{syntax:"*";inherits:false}${extra.pseudo.split(",").map((name) => `${name}{${GENERATED}: }`).join("")}` : ""}
 ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own{syntax:"*";inherits:false}@layer lexend{${controls}{${UA}:${lexend(control)};${UA}-own:${control}}${code},textarea{${UA}:monospace;${UA}-own:monospace}math{${UA}:math;${UA}-own:math}}` : ""}`;
   };
 
@@ -247,7 +247,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
     // What has to be declared for a font, or null where only looking at the
     // elements can tell: what the rules below one in the cascade say.
     const declare = (family) => {
-      if (family === "revert-layer" || /,\s*(?:initial|revert(?:-layer)?)\s*\)/.test(family)) { stop("revert-layer"); return null; }
+      if (family === "revert-layer" || /,\s*(?:initial|revert(?:-layer)?)\s*\)/i.test(family)) { stop("revert-layer"); return null; }
       reverts ||= family === "revert";
       for (const name of variablesIn(family)) use(name);
       if (family.includes("var(")) weigh(family);

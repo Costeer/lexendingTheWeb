@@ -162,7 +162,7 @@ test("a streaming document is converted while it loads", async () => {
   const server = createServer(async (request, response) => {
     if (request.url !== "/") { response.writeHead(200, { "content-type": "font/woff2" }); response.end(await readFile(`.${request.url}`)); return; }
     response.writeHead(200, { "content-type": "text/html" });
-    response.write(`<!doctype html><style>body{font:16px Arial}p.own{font-family:Georgia}</style><p id="early">Early</p><p class="own" id="own">Own</p>${" ".repeat(2000)}`);
+    response.write(`<!doctype html><style>body{font:16px Arial}p.own{font-family:Georgia}</style><p id="early">Early</p><p class="own" id="own">Own</p><p id="inline" style="font-family:Menlo,monospace">Inline</p>${" ".repeat(2000)}`);
     finish = () => response.end('<p class="own" id="late">Late</p>');
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -180,6 +180,20 @@ test("a streaming document is converted while it loads", async () => {
     }), null, { timeout: 15000 });
     finish();
     await page.waitForFunction(() => document.querySelector("#late") && /^"Lexend.*Georgia/.test(getComputedStyle(document.querySelector("#late")).fontFamily));
+    // Some frameworks build the whole document anew while it still loads.
+    await page.reload({ waitUntil: "commit" });
+    await page.waitForFunction(() => document.querySelector("#inline[data-lexend]"), null, { timeout: 15000 });
+    await page.evaluate(() => {
+      const fresh = document.documentElement.cloneNode(true);
+      for (const style of fresh.querySelectorAll("[id^=lexend-the-web]")) style.remove();
+      fresh.querySelector("#inline").removeAttribute("style");
+      document.documentElement.replaceWith(fresh);
+    });
+    const converted = (state) => page.waitForFunction((state) => document.readyState === state && /^"Lexend.*Georgia/.test(getComputedStyle(document.querySelector("#own")).fontFamily), state, { timeout: 15000 });
+    await converted("loading");
+    finish();
+    await converted("complete");
+    await page.waitForFunction(() => /^"Lexend.*Arial/.test(getComputedStyle(document.querySelector("#inline")).fontFamily));
   } finally { await page.close(); server.close(); }
 });
 
