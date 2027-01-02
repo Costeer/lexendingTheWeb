@@ -719,7 +719,8 @@
     if (editorOwned(element)) {
       watchEditors();
       if (style.fontFamily || hidesFont(style) || element.hasAttribute("face")) rules.edit();
-      if (style.fontFamily.includes("var(") && getComputedStyle(element).fontFamily.startsWith(LEXEND)) giveUp("missing variable");
+      // One that takes the font around it gets ours with it.
+      if ((style.fontFamily ? /^(?:inherit|unset|revert)|var\(/.test(style.fontFamily) : hidesFont(style)) && getComputedStyle(element).fontFamily.includes(LEXEND)) giveUp("editor font");
       return element.hasAttribute(FAMILY) ? [element, []] : null;
     }
     const inline = own?.value ?? style?.fontFamily ?? "", priority = own?.priority ?? (style ? priorityOf(style) : "");
@@ -1742,7 +1743,7 @@
       if (!isActive() || editing || !converted || parser) return;
       const host = event.composedPath()[0];
       if (rules) {
-        if (host instanceof Element && host.isConnected && host.shadowRoot) guarded(() => convertRoot(host.shadowRoot));
+        if (host instanceof Element && host.isConnected && host.shadowRoot && !observedRoots.has(host.shadowRoot)) guarded(() => convertRoot(host.shadowRoot));
         settleRecords();
         return;
       }

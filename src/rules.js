@@ -84,7 +84,7 @@
     // Where a variable is missing, the font is the one around the element.
     const said = `var(${SAID},${around(initial)})`;
     return [["font-family", kind === "code" ? said : `${iconsIn(family)} ${unless(names, `var(${ON},)`)} ${said} ${unless(names, `var(${GLYPHS},)`)}`],
-      [SAID, family.replace(/,\s*(?:inherit|unset|revert)?\s*\)/g, ")")], [OWN, `var(${SAID},inherit)`]];
+      [SAID, family.replace(/,\s*(?:inherit|unset)\s*\)/g, ")")], [OWN, `var(${SAID},inherit)`]];
   };
   // What a converted style said before, as read from its copy.
   const authored = (style) => {
@@ -116,7 +116,7 @@
 ${controls}{${OWN}:${control};font-family:${lexend(control)}}
 ${code}{${off};${OWN}:monospace}
 math{${off};${OWN}:math}textarea{${OWN}:monospace}
-${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-family:var(${OWN},${text}) var(${EDITED},)}svg[font-family],svg :is(${headings ? `${headings},` : ""}${ignored}){font-family:revert-layer}${extra.edited ? `:is(${editors})>*{${EDITED}:0}` : ""}}
+${headings ? `${headings},` : ""}${ignored},${editors},[${NATIVE}]{${off};font-family:var(${OWN},${text}) var(${EDITED},)}svg[font-family]{font-family:revert-layer}svg>*{${PLAIN}:0}svg :is(${headings ? `${headings},` : ""}${ignored}){font-family:revert-layer;${PLAIN}:0}${extra.edited ? `:is(${editors})>*{${EDITED}:0}` : ""}}
 ${extra.pseudo ? `@property ${GENERATED}{syntax:"*";inherits:false}${extra.pseudo}{${GENERATED}: }` : ""}
 ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own{syntax:"*";inherits:false}@layer lexend{${controls}{${UA}:${lexend(control)};${UA}-own:${control}}${code},textarea{${UA}:monospace;${UA}-own:monospace}math{${UA}:math;${UA}-own:math}}` : ""}`;
   };
@@ -218,7 +218,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
   const everyRule = (rules, visit, visitImport = (sheet) => { try { if (sheet) everyRule(sheet.cssRules, visit); } catch { /* Still loading. */ } }) => {
     for (const rule of rules) {
       const type = rule.type;
-      if (type < 2 || type === 8) { if (rule.style) visit(rule); }
+      if (type < 2 || type === 8) { if (rule.style || rule.initialValue) visit(rule); }
       else if (type === 3) { visitImport(rule.styleSheet, rule); continue; }
       if (rule.cssRules?.length) everyRule(rule.cssRules, visit, visitImport);
     }
@@ -247,7 +247,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
     // What has to be declared for a font, or null where only looking at the
     // elements can tell: what the rules below one in the cascade say.
     const declare = (family) => {
-      if (family === "revert-layer") { stop("revert-layer"); return null; }
+      if (family === "revert-layer" || /,\s*(?:initial|revert(?:-layer)?)\s*\)/.test(family)) { stop("revert-layer"); return null; }
       reverts ||= family === "revert";
       for (const name of variablesIn(family)) use(name);
       if (family.includes("var(")) weigh(family);
@@ -271,8 +271,8 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       converted.set(rule, { family, priority, applied: style.fontFamily });
     };
     const convertRules = (rules) => everyRule(rules, (rule) => {
-      if (stopped) return;
       const style = rule.style;
+      if (stopped || !style) return;
       let family = style.fontFamily;
       if (!family) {
         if (hidesFont(style)) { if (!split(selectorOf(rule)).every((item) => pseudoElement.test(item))) stop("font shorthand"); }
@@ -364,6 +364,8 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
         words ??= new RegExp(["@import", ...[...names].map((name) => name.replace(/[^\w-]/g, "\\$&"))].join("|"), "g");
         const visit = (rules) => everyRule(rules, (rule) => {
           const style = rule.style;
+          // `@property` has no room to say what kind of font it sets.
+          if (!style) { if (names.has(rule.name) && kindOf(rule.initialValue) !== "text") stop("registered font"); return; }
           // Design systems have hundreds of variables, and short rules.
           for (const name of names.size > style.length * 4 ? [...style].filter((name) => names.has(name)) : names) {
             const value = style.getPropertyValue(name);

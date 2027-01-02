@@ -447,13 +447,41 @@ test("a font whose variable is missing is the page's own around it", async () =>
   await check(`:root{--wrong:Source Sans 3,serif}html{font-family:Georgia}body{font-family:var(--wrong)}`, body, kept);
   await check(`${georgia}h2,div{font-family:var(--none)}`, "<main></main>", kept, (body) => { document.querySelector("main").innerHTML = body; });
   await check(`${georgia}h2{font-family:var(--none)}`, body, kept, () => __update({ scope: "body" }), "all");
+  for (const style of ["font-family:inherit", "all:unset", "font:var(--none)"]) await check(georgia, `<div contenteditable="true" style="${style}">Draft</div><p>Text</p>`, { ...lexend, div: "Georgia" });
   await check(`${georgia}.theme{--some:Arial}h2,div{font-family:var(--some)}`, `<main class="theme">${body}</main>`, kept, () => { document.querySelector("main").className = ""; });
   await check(`${georgia}.none{font-family:var(--none)}`, body, kept, () => { document.querySelector("h2").style.fontFamily = "var(--none)"; document.querySelector("div").className = "none"; });
 });
 
+test("fonts that fallbacks, registered variables and drawings give are the page's own", () => using(
+  `<!doctype html><style>@property --code{syntax:"*";inherits:true;initial-value:monospace}body{font-family:Georgia}h2{font-family:var(--none,) Arial}.code{font-family:var(--code)}
+   text{font-family:var(--none)}.tick text{font-family:inherit}</style><h2>Title</h2><p class="code">code</p><svg font-family="Arial"><text>x</text><g class="tick" font-family="Verdana"><text id="tick">x</text></g></svg>`, { settings: { scope: "body" } }, async (page) => {
+    await page.waitForFunction(() => __family(".code") === "monospace");
+    await own(page, { h2: "Arial", text: "Arial", "#tick": "Verdana" });
+  }));
+
 test("a reverted font is the browser's own, whatever the page's layers say", () => using(
   `<!doctype html><style>@layer site{.code{font-family:Georgia}}section *{all:revert}body{font-family:Arial}</style><section><pre><b class="code">code</b></pre><p class="code">Text</p></section>`, {}, async (page) => {
     await own(page, { b: "monospace", p: '"Lexend for the Web", Arial, "Lexend Nerd Symbols"' });
+  }));
+
+test("a component that attaches itself is read once", () => using(
+  `<!doctype html><main></main>`, {}, async (page) => {
+    const [searches, family] = await page.evaluate(async () => {
+      const search = ShadowRoot.prototype.querySelectorAll;
+      let searches = 0;
+      customElements.define("x-card", class extends HTMLElement {
+        connectedCallback() {
+          const root = this.attachShadow({ mode: "open" });
+          root.innerHTML = "<style>p{font-family:Georgia}</style><p>Text</p>";
+          root.querySelectorAll = (...values) => { if (values[0].includes("font[face]")) searches++; return search.apply(root, values); };
+        }
+      });
+      document.querySelector("main").innerHTML = "<x-card></x-card>";
+      await new Promise((done) => setTimeout(done, 100));
+      return [searches, __family("p", document.querySelector("x-card").shadowRoot)];
+    });
+    assert.equal(searches, 1);
+    assert.match(family, LEXEND);
   }));
 
 test("rules with variables that a script adds one by one cost no look at the page", () => using(
