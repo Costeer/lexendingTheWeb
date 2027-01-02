@@ -366,7 +366,10 @@
       if (certain || stateful()) changed(records.some(({ addedNodes }) => [...addedNodes].some((node) => node.nodeType === 1)), true);
     };
     const differs = ([element, attributes]) => element.isConnected
-      && [...attributes].some(([name, before]) => (element.getAttribute(name) ?? "") !== (before ?? "") || name === "hidden" && element.hidden === (before === null));
+      && [...attributes].some(([name, before]) => {
+        const value = element.getAttribute(name);
+        return value !== before && (value || before || !/^(?:class|style)$/.test(name));
+      });
     const stateful = () => [...states].some(differs);
     const statesLeft = () => [...states].filter(differs).map(([element]) => element);
 

@@ -178,6 +178,8 @@ test("a streaming document is converted while it loads", async () => {
       const element = document.querySelector(selector);
       return element && /^"Lexend/.test(getComputedStyle(element).fontFamily);
     }), null, { timeout: 15000 });
+    // Scripts take the first stylesheet for the page's own.
+    assert.equal(await page.evaluate(() => document.styleSheets[0].cssRules[0].selectorText), "body");
     finish();
     await page.waitForFunction(() => document.querySelector("#late") && /^"Lexend.*Georgia/.test(getComputedStyle(document.querySelector("#late")).fontFamily));
     // Some frameworks build the whole document anew while it still loads.
@@ -337,13 +339,13 @@ test("repair leaves settled sections alone and follows the reader", async () => 
 
 // Hidden text keeps its place, so nothing but its visibility gives it away.
 test("text that becomes visible where it already was is repaired", async () => {
-  for (const hide of ["visibility:hidden", "opacity:0", "content-visibility:hidden"]) {
-    const page = await openPage(browser, `<!doctype html><style>body{font:16px/20px Arial}.clip{width:120px;height:20px;overflow:hidden}.closed{${hide}}</style>
+  for (const [hide, open] of [["visibility:hidden"], ["visibility:hidden", true], ["opacity:0"], ["content-visibility:hidden"]]) {
+    const page = await openPage(browser, `<!doctype html><style>body{font:16px/20px Arial}.clip{width:120px;height:20px;overflow:hidden}.closed:not([open]){${hide}}</style>
       <section><p>Text that is always there</p><div class="closed"><div class="clip">Words that need several lines</div></div></section>`, { settings: { layoutRepair: true, textScale: 120 } });
     try {
       await page.waitForTimeout(500);
       assert.equal(await page.evaluate(() => document.querySelector(".clip").clientHeight), 20, `${hide}: hidden text is left alone`);
-      await page.evaluate(() => document.querySelector(".closed").classList.remove("closed"));
+      await page.evaluate((open) => { const box = document.querySelector(".closed"); if (open) box.setAttribute("open", ""); else box.classList.remove("closed"); }, open);
       await page.waitForFunction(() => document.querySelector(".clip").clientHeight >= 40, null, { timeout: 4000 }).catch(() => assert.fail(`${hide}: never repaired`));
     } finally { await page.close(); }
   }

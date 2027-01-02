@@ -746,9 +746,9 @@
     };
     // A block can reach into the padding of the one that holds it, too.
     const spills = (element) => {
-      const parent = ancestor(element);
-      return styleFor(element).display !== "inline" && parent && parent !== document.body && !/auto|scroll/.test(styleFor(parent).overflowY)
-        && boxFor(element).bottom > inside(parent) + 1;
+      const parent = ancestor(element), css = parent && parent !== document.body && styleFor(element).display !== "inline" && styleFor(parent);
+      return css && !/auto|scroll/.test(css.overflowY) && (boxFor(element).bottom > inside(parent) + 1
+        || boxFor(element).top < boxFor(parent).top + (parseFloat(css.paddingTop) || 0) + (parseFloat(css.borderTopWidth) || 0) - 1);
     };
     const grewFreely = (branch, region, targets) => withMeasurements(() => {
       const before = traces.get(branch);
@@ -855,7 +855,7 @@
         if (inRow.has(element) && directTextRects(element).length > 1) return false;
         if (protection.protected(element)) { if (styleFor(element).display !== "inline") return false; continue; }
         if (element.localName === "br") continue;
-        if (stepped(element) || element !== branch && styleFor(element).display !== "inline" && boxFor(element).bottom > inside(element.parentElement) + 1) return false;
+        if (stepped(element) || spills(element)) return false;
         if (element.matches(controlSelector)) {
           if (!comfortable(element) || [element, ...element.getElementsByTagName("*")].some((inner) => directTextRects(inner).length > 1)) return false;
           continue;
@@ -872,7 +872,7 @@
       let parent = ancestor(branch);
       for (; parent && parent !== document.body && parent !== document.documentElement; parent = ancestor(parent)) {
         const css = styleFor(parent);
-        if (edits.has(parent) || !stacked(parent)) return false;
+        if (edits.has(parent) || !stacked(parent) || spills(parent)) return false;
         if (/auto|scroll/.test(css.overflowY)) { if (css.backgroundImage !== "none") return false; break; }
         if (!flows(parent, null, true) || parent.parentElement !== document.body && !calmAround(parent, (element) => stacked(element) && flows(element, null, true))) return false;
       }
@@ -908,9 +908,11 @@
     // New colours leave every size as it was: only contrast is looked at again.
     const paintCategories = ["overlay-contrast", "solid-text-contrast"];
     const repaint = (region) => withMeasurements(() => {
+      let restored = false;
       for (const [element, properties] of edits) {
         const painted = [...properties].filter(([, { category }]) => paintCategories.includes(category));
         if (!painted.length || !region.contains(element)) continue;
+        restored = true;
         for (const [property, original] of painted) { restoreProperty(element, property, original); properties.delete(property); }
         const mark = attributes.get(element)?.get("data-lexend-layout-repair");
         const left = (mark?.applied ?? "").split(" ").filter((category) => category && !paintCategories.includes(category)).join(" ");
@@ -935,8 +937,8 @@
       const unwritten = measurements;
       repairOverlays();
       repairSolidContrast();
-      // Without a correction, everything is as it was just compared.
-      if (measurements === unwritten) return true;
+      // Without corrections, everything is as it was just compared.
+      if (!restored && measurements === unwritten) return true;
       const colours = compare(region);
       // Our own corrections are not a change to react to.
       return colours.changed.size === 0;

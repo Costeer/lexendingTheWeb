@@ -20,7 +20,7 @@
   const NATIVE = "data-lexend-native";
 
   const iconFont = /icomoon|glyph|pictogram|icon|symbol|awesome|dingbat|wingding|musescore|mscore|creative[\s-]*commons|fontello|entypo|octicon|ionicon|woocommerce|^star$|^cc$/i;
-  const codeFont = /monospace|mono(?![a-z])|menlo|monaco|consolas|courier|iosevka|fira[\s_-]*code|source[\s_-]*code/i;
+  const codeFont = /monospace|mjx|mono(?![a-z])|menlo|monaco|consolas|courier|iosevka|fira[\s_-]*code|source[\s_-]*code/i;
 
   // ---- Font lists --------------------------------------------------------
 
@@ -238,7 +238,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
     let converted = new WeakMap(), lengths = new WeakMap(), constructed = [];
     // Imported stylesheets arrive later, and only the importing one tells.
     let importing = new WeakSet();
-    let stopped = false, important = false, reverts = false, iconic = false, edited = false;
+    let stopped = false, important = false, reverts = false, iconic = false, edited = false, layered = false;
     const stop = (reason) => { stopped = true; unsupported(reason); };
     // The page's own text for pseudo-elements keeps its font. Rules that style
     // elements as well leave it out where a variable says they style those.
@@ -253,6 +253,10 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       if (family.includes("var(")) weigh(family);
       return declarationsFor(family, initial);
     };
+    const inLayer = (rule) => {
+      for (let current = rule; current; current = current.parentRule ?? current.parentStyleSheet?.ownerRule) if (current instanceof CSSLayerBlockRule || current.layerName != null) return true;
+      return false;
+    };
     const convertRule = (rule, style, family) => {
       const selector = selectorOf(rule);
       let both = false;
@@ -266,6 +270,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       const declarations = declare(family), priority = priorityOf(style);
       if (!declarations) return;
       important ||= priority === "important";
+      layered ||= inLayer(rule);
       if (both) declarations[0][1] = declarations[0][1].replace(/var\(--lexend-(?:on|glyphs|icon--[^,]+),\)/g, `var(${GENERATED},$&)`);
       for (const [name, value] of declarations) style.setProperty(name, value, priority);
       converted.set(rule, { family, priority, applied: style.fontFamily });
@@ -424,7 +429,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       } catch { /* Unreadable, so never converted. */ }
     };
     return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, declare, names, edit: () => { edited = true; }, imports: (sheet) => importing.has(sheet), constructed: () => constructed.map((sheet) => sheet.deref()).filter(Boolean), unsettled: () => grew || unweighed, revision: () => [names.size, mixed, iconic, important].join(),
-      important: () => important, extra: () => ({ pseudo: [...generated].join(), reverts, edited }) });
+      important: () => important, extra: () => ({ pseudo: [...generated].join(), reverts, edited, layered }) });
   };
 
   // Whether a change can reach back to what surrounds it. Sheets are only asked

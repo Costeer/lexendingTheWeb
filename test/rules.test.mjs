@@ -464,6 +464,17 @@ test("a reverted font is the browser's own, whatever the page's layers say", () 
     await own(page, { b: "monospace", p: '"Lexend for the Web", Arial, "Lexend Nerd Symbols"' });
   }));
 
+test("the page's own layers come after ours, and formulas keep their fonts", () => using(
+  `<!doctype html><style>@layer base{button{font-family:Georgia}}body{font-family:Arial}.sum{font-family:MJXZERO,MJXTEX}</style><button>Go</button><p class="sum">x</p>`, {}, async (page) => {
+    await own(page, { button: '"Lexend for the Web", Georgia, "Lexend Nerd Symbols"', p: "MJXZERO, MJXTEX" });
+  }));
+
+test("an inline font that arrives as the page removes our stylesheet is converted", () => using(
+  `<!doctype html><style>body{font-family:Arial}</style><main></main>`, {}, async (page) => {
+    await page.evaluate(() => { document.querySelector("#lexend-the-web-styles").remove(); document.querySelector("main").innerHTML = '<p style="font-family:Georgia">Text</p>'; });
+    await own(page, { p: '"Lexend for the Web", Georgia, "Lexend Nerd Symbols"' });
+  }));
+
 test("a component that attaches itself is read once", () => using(
   `<!doctype html><main></main>`, {}, async (page) => {
     const [searches, family] = await page.evaluate(async () => {

@@ -47,6 +47,7 @@ const traps = [
   '<h2 style="width:315px;font:700 32px/1.5 Arial;overflow-wrap:anywhere">WWWWWWWWWW</h2>',
   '<div style="width:140px"><p style="word-break:break-all">Read the nice <a href="#">details</a> now</p></div>',
   '<div style="height:24px;padding:20px;width:172px"><p style="margin:0">MMMM MMMM MMMM</p></div>',
+  '<div style="display:flex;align-items:flex-end;height:24px;padding:20px;width:172px"><p style="margin:0">MMMM MMMM MMMM</p></div>',
   '<div role="dialog" style="position:relative;width:172px"><p>MMMM MMMM MMMM</p><button>OK</button></div>',
   '<div style="display:flex;align-items:center"><button style="font:18px Arial">Submit</button><button style="font:14px Arial;height:26px">More</button></div>',
   `<div style="width:262px;padding:0 52px"><p style="border:4px solid;margin:0">${"Careful typography makes everyday pages easier to read. ".repeat(4)}</p></div>`,

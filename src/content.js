@@ -148,11 +148,14 @@
     const sheets = rootSheets.get(root), key = kind + id;
     let entry = sheets[attribute];
     if (!entry?.style.sheet) {
-      const previous = entry;
-      entry = sheets[attribute] = createSheet(root, attribute);
-      previous?.style.remove();
       // The page removed our stylesheet; existing marks still need its rules.
-      for (const rule of previous?.rules ?? []) { entry.rules.add(rule); insertRule(entry, attribute, rule); }
+      if (rules && attribute === FAMILY) installBoundaries(root);
+      else {
+        sheets[attribute] = createSheet(root, attribute);
+        entry?.style.remove();
+        for (const rule of entry?.rules ?? []) { sheets[attribute].rules.add(rule); insertRule(sheets[attribute], attribute, rule); }
+      }
+      entry = sheets[attribute];
     }
     if (entry.style.sheet !== entry.sheet) renewRules(root);
     if (entry.rules.has(key)) return;
@@ -635,15 +638,17 @@
     style.id = id;
     style.textContent = globalThis.LexendRules.staticCss({ headings: effective.scope === "all" ? "" : headingSelector, ...defaults, extra: rules.extra(),
       selectors: { code: codeSelector, ignored: ignoredSelector, editors: editorSelector } });
-    // First in the document, so that its layer comes before the page's own.
-    if (root === document) document.documentElement.prepend(style);
-    else root.prepend(style);
+    // Its layer has to come before any of the page's own. Otherwise it goes
+    // behind them: scripts take the first stylesheet for one of the page's.
+    if (root !== document) root.prepend(style);
+    else if (rules.extra().layered || !document.head) document.documentElement.prepend(style);
+    else document.head.after(style);
     if (previous) removeSheet(previous);
     const own = [...style.sheet.cssRules], entry = { style, sheet: style.sheet, own, rules: new Set(), layer: own[0] };
     for (const key of previous?.rules ?? []) { entry.rules.add(key); insertRule(entry, FAMILY, key); }
     rootSheets.get(root)[FAMILY] = entry;
   };
-  const noExtra = '{"pseudo":"","reverts":false,"edited":false}';
+  const noExtra = '{"pseudo":"","reverts":false,"edited":false,"layered":false}';
   let installedExtra = noExtra, inlineRevision = "";
   const sheetsOf = (root) => {
     const adopted = root.adoptedStyleSheets;
@@ -789,11 +794,12 @@
       notifyState();
     });
   };
+  const rooted = () => document.head || document.documentElement && (document.documentElement.localName !== "html" || document.readyState !== "loading");
   const convertByRules = () => {
     cancelWork();
     listen();
     guarded(() => {
-      if (!document.documentElement) { awaitRoot(); return; }
+      if (!rooted()) { awaitRoot(); return; }
       if (document.documentElement.localName !== "html") return;
       if (!defaults) readDefaults();
       installFonts();
@@ -808,15 +814,15 @@
     });
     if (!parser) settledTypography();
   };
-  // Scripts can start before the document has an element at all.
+  // Scripts can start before the document has a head, or an element at all.
   const awaitRoot = () => {
     const root = new MutationObserver(() => {
-      if (!document.documentElement) return;
+      if (!rooted()) return;
       root.disconnect();
       parser = null;
       if (isActive() && !editing && usesRules()) { convertByRules(); notifyState(); }
     });
-    root.observe(document, { childList: true });
+    root.observe(document, { childList: true, subtree: true });
     parser = { stop: () => { root.disconnect(); parser = null; }, finish: () => {} };
   };
   const intact = () => Boolean(rootSheets.get(document)?.[FAMILY]?.style.isConnected && document.getElementById(FONT_STYLE_ID));
