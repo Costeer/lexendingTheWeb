@@ -677,10 +677,10 @@
       }
       for (const [branch, scopes] of scopesByBranch(region)) traces.set(branch, trace(branch, scopes, others.get(branch)));
     };
-    // Where the padding below the contents of a box begins.
-    const inside = (element) => {
-      const css = styleFor(element);
-      return boxFor(element).bottom - (parseFloat(css.paddingBottom) || 0) - (parseFloat(css.borderBottomWidth) || 0);
+    // Whether something reaches into the padding above or below the contents.
+    const pads = ({ top, bottom }, element, slack) => {
+      const css = styleFor(element), box = boxFor(element), side = (name) => parseFloat(css[name]) || 0;
+      return top < box.top + side("paddingTop") + side("borderTopWidth") - slack || bottom > box.bottom - side("paddingBottom") - side("borderBottomWidth") + slack;
     };
     // Light text on a picture gets a backdrop where it takes more room than in
     // the page's own font.
@@ -718,10 +718,9 @@
       let block = element;
       while (block && styleFor(block).display === "inline") block = ancestor(block);
       const room = block ? boxFor(block) : box;
-      // A line that no longer fits starts in the padding.
-      const padding = block ? room.bottom - inside(block) : 0;
       return text.left >= room.left - 1 && text.right <= room.right + 1 && text.top >= room.top - 1 && text.bottom <= room.bottom + 1
-        && (!padding || text.bottom <= room.bottom - padding + EPSILON);
+        // A line that no longer fits starts in the padding.
+        && !(block && pads(text, block, EPSILON));
     };
     // A neighbour that spills over or floats can lie on what comes next to it.
     const calmAround = (element, calm) => {
@@ -746,9 +745,9 @@
     };
     // A block can reach into the padding of the one that holds it, too.
     const spills = (element) => {
-      const parent = ancestor(element), css = parent && parent !== document.body && styleFor(element).display !== "inline" && styleFor(parent);
-      return css && !/auto|scroll/.test(css.overflowY) && (boxFor(element).bottom > inside(parent) + 1
-        || boxFor(element).top < boxFor(parent).top + (parseFloat(css.paddingTop) || 0) + (parseFloat(css.borderTopWidth) || 0) - 1);
+      const parent = ancestor(element);
+      return styleFor(element).display !== "inline" && parent && parent !== document.body && !/auto|scroll/.test(styleFor(parent).overflowY)
+        && pads(boxFor(element), parent, 1);
     };
     const grewFreely = (branch, region, targets) => withMeasurements(() => {
       const before = traces.get(branch);
@@ -938,10 +937,7 @@
       repairOverlays();
       repairSolidContrast();
       // Without corrections, everything is as it was just compared.
-      if (!restored && measurements === unwritten) return true;
-      const colours = compare(region);
-      // Our own corrections are not a change to react to.
-      return colours.changed.size === 0;
+      if (restored || measurements !== unwritten) compare(region);
     });
     const pseudoBox = (element, name) => {
       const css = styleFor(element, `::${name}`);

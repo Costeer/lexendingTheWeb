@@ -232,13 +232,13 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
     return "";
   };
   // `unsupported` is told once when some rule cannot be expressed this way.
-  const create = ({ initial, unsupported }) => {
+  const create = ({ initial, unsupported, layered }) => {
     // Converted rules with what they said before, to take it all back. Pages
     // that keep replacing stylesheets must be able to forget the old ones.
     let converted = new WeakMap(), lengths = new WeakMap(), constructed = [];
     // Imported stylesheets arrive later, and only the importing one tells.
     let importing = new WeakSet();
-    let stopped = false, important = false, reverts = false, iconic = false, edited = false, layered = false;
+    let stopped = false, important = false, reverts = false, iconic = false, edited = false;
     const stop = (reason) => { stopped = true; unsupported(reason); };
     // The page's own text for pseudo-elements keeps its font. Rules that style
     // elements as well leave it out where a variable says they style those.
@@ -253,9 +253,17 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       if (family.includes("var(")) weigh(family);
       return declarationsFor(family, initial);
     };
-    const inLayer = (rule) => {
-      for (let current = rule; current; current = current.parentRule ?? current.parentStyleSheet?.ownerRule) if (current instanceof CSSLayerBlockRule || current.layerName != null) return true;
-      return false;
+    // Layers of adopted stylesheets come after ours anyway.
+    const layers = new WeakSet();
+    const noteLayer = (rule) => {
+      let sheet = rule.parentStyleSheet;
+      if (layers.has(sheet)) return;
+      for (let current = rule; current; current = current.parentRule) if (current instanceof CSSLayerBlockRule || current.layerName != null) {
+        layers.add(sheet);
+        while (sheet.parentStyleSheet) sheet = sheet.parentStyleSheet;
+        if (sheet.ownerNode) layered(sheet.ownerNode.getRootNode());
+        return;
+      }
     };
     const convertRule = (rule, style, family) => {
       const selector = selectorOf(rule);
@@ -270,7 +278,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       const declarations = declare(family), priority = priorityOf(style);
       if (!declarations) return;
       important ||= priority === "important";
-      layered ||= inLayer(rule);
+      noteLayer(rule);
       if (both) declarations[0][1] = declarations[0][1].replace(/var\(--lexend-(?:on|glyphs|icon--[^,]+),\)/g, `var(${GENERATED},$&)`);
       for (const [name, value] of declarations) style.setProperty(name, value, priority);
       converted.set(rule, { family, priority, applied: style.fontFamily });
@@ -289,7 +297,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       // Copied from a converted rule, or left by this extension's last version.
       if (convertedFont.test(family)) family = authored(style);
       convertRule(rule, style, family);
-    }, (sheet, rule) => { importing.add(rule.parentStyleSheet); convertSheet(sheet, true); });
+    }, (sheet, rule) => { importing.add(rule.parentStyleSheet); noteLayer(rule); convertSheet(sheet, true); });
     // Returns whether anything was new.
     const convertSheet = (sheet, again = false) => {
       if (!sheet || isOurs(sheet)) return false;
@@ -312,8 +320,8 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       return true;
     };
     // One rule was inserted. Others may have been since the sheet was read, but
-    // none with a font in it. Ours can be the first stylesheet of a page, which
-    // is where some scripts put theirs.
+    // none with a font in it. Ours can be the first or last stylesheet of a
+    // page, which is where some scripts put theirs.
     const convertInserted = (sheet, index) => {
       const rules = sheet.cssRules;
       if (!rules[index] || !isOurs(sheet) && !lengths.has(sheet)) return convertSheet(sheet, true);
@@ -429,7 +437,7 @@ ${extra.reverts ? `@property ${UA}{syntax:"*";inherits:false}@property ${UA}-own
       } catch { /* Unreadable, so never converted. */ }
     };
     return Object.freeze({ convertSheet, convertInserted, resolveVariables, offsFor, restore, declare, names, edit: () => { edited = true; }, imports: (sheet) => importing.has(sheet), constructed: () => constructed.map((sheet) => sheet.deref()).filter(Boolean), unsettled: () => grew || unweighed, revision: () => [names.size, mixed, iconic, important].join(),
-      important: () => important, extra: () => ({ pseudo: [...generated].join(), reverts, edited, layered }) });
+      important: () => important, extra: () => ({ pseudo: [...generated].join(), reverts, edited }) });
   };
 
   // Whether a change can reach back to what surrounds it. Sheets are only asked

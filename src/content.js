@@ -609,8 +609,8 @@
   };
   const codeSelector = "pre,code,kbd,samp";
   const ignoredSelector = semanticSelector.split(",").filter((name) => !["math", ...codeSelector.split(",")].includes(name)).join();
-  // Some scripts put their rules into the first stylesheet of a page, which is
-  // ours. They stay when it goes.
+  // Some scripts put their rules into the first or last stylesheet of a page,
+  // which can be ours. They stay when it goes.
   const removeSheet = ({ style, own }) => {
     const foreign = own && style.sheet ? [...style.sheet.cssRules].filter((rule) => !own.includes(rule)) : [];
     if (foreign.length) {
@@ -619,6 +619,12 @@
       style.before(kept);
     }
     style.remove();
+  };
+  const layeredRoots = new WeakSet();
+  const layered = (root) => {
+    if (layeredRoots.has(root)) return;
+    layeredRoots.add(root);
+    if (rootSheets.get(root)?.[FAMILY]) installBoundaries(root);
   };
   const installBoundaries = (root) => {
     const id = STYLE_IDS[FAMILY], previous = rootSheets.get(root)?.[FAMILY], left = root.querySelector(`#${id}`);
@@ -640,15 +646,16 @@
       selectors: { code: codeSelector, ignored: ignoredSelector, editors: editorSelector } });
     // Its layer has to come before any of the page's own. Otherwise it goes
     // behind them: scripts take the first stylesheet for one of the page's.
-    if (root !== document) root.prepend(style);
-    else if (rules.extra().layered || !document.head) document.documentElement.prepend(style);
-    else document.head.after(style);
+    const first = root === document ? document.head : [...root.children].find((element) => element.localName === "style" && element.id !== id);
+    if (layeredRoots.has(root)) (root.documentElement ?? root).prepend(style);
+    else if (first) first.after(style);
+    else (root.documentElement ?? root).append(style);
     if (previous) removeSheet(previous);
     const own = [...style.sheet.cssRules], entry = { style, sheet: style.sheet, own, rules: new Set(), layer: own[0] };
     for (const key of previous?.rules ?? []) { entry.rules.add(key); insertRule(entry, FAMILY, key); }
     rootSheets.get(root)[FAMILY] = entry;
   };
-  const noExtra = '{"pseudo":"","reverts":false,"edited":false,"layered":false}';
+  const noExtra = '{"pseudo":"","reverts":false,"edited":false}';
   let installedExtra = noExtra, inlineRevision = "";
   const sheetsOf = (root) => {
     const adopted = root.adoptedStyleSheets;
@@ -805,7 +812,7 @@
       installFonts();
       converted = true;
       const fresh = rules === null;
-      rules ??= globalThis.LexendRules.create({ initial: defaults.text, unsupported: giveUp });
+      rules ??= globalThis.LexendRules.create({ initial: defaults.text, unsupported: giveUp, layered });
       if (fresh || !rootSheets.get(document)?.[FAMILY]?.style.sheet) installBoundaries(document);
       else for (const root of allRoots()) installBoundaries(root);
       convertSheets();
@@ -816,18 +823,19 @@
   };
   // Scripts can start before the document has a head, or an element at all.
   const awaitRoot = () => {
-    const root = new MutationObserver(() => {
+    parser?.stop();
+    const start = () => {
       if (!rooted()) return;
-      root.disconnect();
-      parser = null;
+      parser.stop();
       if (isActive() && !editing && usesRules()) { convertByRules(); notifyState(); }
-    });
+    };
+    const root = new MutationObserver(start);
     root.observe(document, { childList: true, subtree: true });
-    parser = { stop: () => { root.disconnect(); parser = null; }, finish: () => {} };
+    parser = { stop: () => { root.disconnect(); parser = null; }, finish: start };
   };
   const intact = () => Boolean(rootSheets.get(document)?.[FAMILY]?.style.isConnected && document.getElementById(FONT_STYLE_ID));
   // Some frameworks build the whole document anew, even while it loads.
-  const putBack = () => { if (!intact()) { installFonts(); installBoundaries(document); } };
+  const putBack = () => { if (document.documentElement && !intact()) { installFonts(); installBoundaries(document); } };
   const finishRules = () => {
     putBack();
     convertSheets();
@@ -860,12 +868,8 @@
   // that, so the document is only observed afterwards.
   const followParser = () => {
     let frameId = null, resting = 0;
-    const head = new MutationObserver(() => {
-      if (document.head && !observed) { observed = true; head.observe(document.head, { childList: true }); }
-      guarded(() => convertSheets([document]));
-    });
-    let observed = false;
-    head.observe(document.documentElement, { childList: true });
+    const head = new MutationObserver(() => guarded(() => convertSheets([document])));
+    for (const element of [document.documentElement, document.head]) head.observe(element, { childList: true });
     const pass = () => {
       frameId = null;
       // `document.open()` also removes the listener for the end of loading.
@@ -895,7 +899,6 @@
       settledTypography();
       notifyState();
     } };
-    if (document.head) { observed = true; head.observe(document.head, { childList: true }); }
   };
   const releaseRules = () => {
     if (looking !== null) (globalThis.cancelIdleCallback ?? clearTimeout)(looking);

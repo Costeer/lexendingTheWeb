@@ -91,7 +91,7 @@ const open = async (saved, files, after = false, beforeScripts) => {
   }, saved);
   await beforeScripts?.(page);
   const content = ["settings", "protection", "font", "rules", "content"].map((name) => `src/${name}.js`);
-  for (const path of after ? [...content, ...files] : [...files, ...content]) await page.addScriptTag({ path });
+  for (const path of after ? [...content, ...files] : [...files, ...content]) await page.evaluate(`${await readFile(path, "utf8")};0`);
   return page;
 };
 const family = (page, selector) => page.evaluate((selector) => getComputedStyle(document.querySelector(selector)).fontFamily, selector);
@@ -169,6 +169,33 @@ test("a paused site stays as it is when its page was still waiting for its body"
     assert.equal(await family(page, "h1"), "Georgia");
     assert.equal(await family(page, "p"), "Georgia");
   } finally { await page.close(); }
+});
+
+test("a page that waits for its head is converted once, at the latest when it has loaded", async () => {
+  for (const arrives of [true, false]) {
+    const page = await open({ enabled: true }, ["src/early/ready.js"], false, (page) => page.evaluate(() => {
+      globalThis.__head = document.head;
+      document.body.append(document.querySelector("style"));
+      document.head.remove();
+      Object.defineProperty(document, "readyState", { value: "loading", configurable: true });
+    }));
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    try {
+      await page.evaluate(async (arrives) => {
+        const wait = () => new Promise((resolve) => setTimeout(resolve, 50));
+        __answer();
+        await wait();
+        if (arrives) document.documentElement.prepend(__head);
+        await wait();
+        delete document.readyState;
+        document.dispatchEvent(new Event("readystatechange"));
+        await wait();
+      }, arrives);
+      assert.match(await family(page, "p"), LEXEND, `head: ${arrives}`);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  }
 });
 
 test("a change that overtakes the first read is not lost", async () => {

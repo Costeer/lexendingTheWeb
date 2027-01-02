@@ -475,6 +475,18 @@ test("an inline font that arrives as the page removes our stylesheet is converte
     await own(page, { p: '"Lexend for the Web", Georgia, "Lexend Nerd Symbols"' });
   }));
 
+test("components find their own stylesheet and elements first, unless they have layers", () => using(
+  `<!doctype html><style>@layer base{body{font-family:Arial}}</style><div id="plain"></div><div id="layered"></div>`, {}, async (page) => {
+    const result = await page.evaluate(async () => {
+      const root = (id, html) => { const root = document.querySelector(id).attachShadow({ mode: "open" }); root.innerHTML = html; return root; };
+      const plain = root("#plain", "<p>Text</p><style>p{font-family:Georgia}</style>");
+      const layered = root("#layered", "<style>@layer base{button{font-family:Georgia}}</style><button>Go</button>");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return [plain.firstElementChild.localName, plain.querySelector("style").id, __family("p", plain), __family("button", layered)].map(String);
+    });
+    assert.deepEqual(result, ["p", "", ...Array(2).fill('"Lexend for the Web", Georgia, "Lexend Nerd Symbols"')]);
+  }));
+
 test("a component that attaches itself is read once", () => using(
   `<!doctype html><main></main>`, {}, async (page) => {
     const [searches, family] = await page.evaluate(async () => {
